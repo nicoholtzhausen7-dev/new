@@ -4,8 +4,9 @@ const RUN_TIMEOUT_MS = 10000;
 const EVENT_TIMEOUT_MS = 4000;
 
 export class Python {
-  constructor({ base, onStatus, onStream }) {
+  constructor({ base, stdlibScript, onStatus, onStream }) {
     this.base = base;
+    this.stdlibScript = stdlibScript;
     this.onStatus = onStatus || (() => {});
     this.onStream = onStream || (() => {});
     this.seq = 0;
@@ -30,7 +31,7 @@ export class Python {
       for (const [, p] of this.pending) p.reject(new Error(message));
       this.pending.clear();
     };
-    this.worker.postMessage({ type: "init", base: this.base });
+    this.worker.postMessage({ type: "init", base: this.base, stdlibScript: this.stdlibScript });
   }
 
   handle(msg) {

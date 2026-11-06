@@ -55,6 +55,7 @@ function writeOut(kind, text) {
 const config = window.POCKET_CONFIG || {};
 const py = new Python({
   base: new URL(config.pyodideBase || "https://cdn.jsdelivr.net/npm/pyodide@0.26.4/", location.href).href,
+  stdlibScript: config.pyodideStdlibScript ? new URL(config.pyodideStdlibScript, location.href).href : undefined,
   onStatus: setEngine,
   onStream: (kind, text) => writeOut(kind, text),
 });

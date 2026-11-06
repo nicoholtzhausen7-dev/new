@@ -4,7 +4,9 @@
 //
 // PYODIDE_DIR holds pyodide.js, pyodide.asm.js, pyodide.asm.wasm,
 // python_stdlib.zip and pyodide-lock.json (version 0.26.4). Without it the
-// page loads Pyodide from the CDN.
+// page loads Pyodide from the CDN. With STDLIB_SCRIPT=1 the standard library
+// is loaded from python_stdlib.js (base64) instead of the .zip, as on hosts
+// that don't serve zip files.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
@@ -24,11 +26,12 @@ const server = createServer(async (req, res) => {
     let path = decodeURIComponent(new URL(req.url, "http://x").pathname);
     if (path === "/") path = "/index.html";
     let file;
+    if (process.env.STDLIB_SCRIPT && path.endsWith(".zip")) throw new Error("zip blocked");
     if (PYODIDE_DIR && path.startsWith("/pyodide/")) file = join(PYODIDE_DIR, normalize(path.slice(9)));
     else file = join(ROOT, normalize(path));
     let body = await readFile(file);
     if (path === "/index.html" && PYODIDE_DIR) {
-      body = Buffer.from(body.toString().replace(/pyodideBase: "[^"]+"/, 'pyodideBase: "pyodide/"'));
+      body = Buffer.from(body.toString().replace(/pyodideBase: "[^"]+"/, 'pyodideBase: "pyodide/"' + (process.env.STDLIB_SCRIPT ? ', pyodideStdlibScript: "pyodide/python_stdlib.js"' : "")));
     }
     res.writeHead(200, { "content-type": TYPES[extname(file)] || "application/octet-stream" });
     res.end(body);
@@ -67,7 +70,9 @@ try {
   await page.keyboard.press("Control+End");
   await page.keyboard.type("pr");
   await page.waitForSelector("#suggest-chips .chip");
-  ok((await page.textContent("#suggest-chips .chip span")) === "print", "typing pr suggests print");
+  await page.waitForFunction(() => document.querySelector("#suggest-chips .chip span")?.textContent === "print", null, { timeout: 3000 }).catch(() => {});
+  const firstChip = await page.textContent("#suggest-chips .chip span");
+  ok(firstChip === "print", `typing pr suggests print (got ${firstChip})`);
   await page.click("#suggest-chips .chip");
   await page.waitForSelector("#suggest-sig:not([hidden])", { timeout: 3000 }).catch(() => {});
   ok(await page.isVisible("#suggest-sig"), "signature help appears inside print(");

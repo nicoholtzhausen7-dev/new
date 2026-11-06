@@ -7,10 +7,17 @@ let api = null;
 
 self.emit_out = (kind, text) => self.postMessage({ type: kind, text });
 
-async function boot(base) {
+async function boot(base, stdlibScript) {
   importScripts(base + "pyodide.js");
   importScripts(new URL("runtime.py.js", self.location.href).href);
-  py = await loadPyodide({ indexURL: base });
+  const options = { indexURL: base };
+  if (stdlibScript) {
+    // Hosts that can't serve .zip files ship the standard library as base64 in a script.
+    importScripts(stdlibScript);
+    const bytes = Uint8Array.from(atob(self.POCKET_STDLIB_B64), (c) => c.charCodeAt(0));
+    options.stdLibURL = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
+  }
+  py = await loadPyodide(options);
   py.runPython(self.POCKET_RUNTIME);
   const g = py.globals;
   api = {
@@ -28,7 +35,7 @@ self.onmessage = async (e) => {
   const msg = e.data;
   try {
     if (msg.type === "init") {
-      booting = boot(msg.base);
+      booting = boot(msg.base, msg.stdlibScript);
       await booting;
       return;
     }

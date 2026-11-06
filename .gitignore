@@ -1,0 +1,4 @@
+node_modules/
+pyodide/
+__pycache__/
+*.pyc

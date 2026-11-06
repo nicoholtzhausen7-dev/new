@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Pocket Python</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Learn Python on your phone: lessons with tests, live suggestions while you type, and a touch HMI panel you build in Python.">
+<meta name="theme-color" content="#0d6e8a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Barlow+Condensed:wght@500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="css/app.css">
+<script>
+  // Where Pyodide (Python for the browser) is loaded from.
+  window.POCKET_CONFIG = { pyodideBase: "https://cdn.jsdelivr.net/npm/pyodide@0.26.4/" };
+</script>
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="#learn" aria-label="Pocket Python home">
+      <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="7" class="brand-tile"/><path d="M9 21 L14 16 L9 11" class="brand-mark"/><path d="M16 22 H23" class="brand-mark"/></svg>
+      <span>Pocket Python</span>
+    </a>
+    <span id="engine" class="engine" data-state="loading"><i></i><span>Starting Python…</span></span>
+  </div>
+</header>
+
+<main>
+  <!-- ─────────────── Learn ─────────────── -->
+  <section id="view-learn" class="view" aria-labelledby="learn-h">
+    <div class="wrap">
+      <div class="hero">
+        <h1 id="learn-h">Learn Python by building a panel you can tap.</h1>
+        <p>Short lessons, tests that check your code, and hints as you type. The last lessons turn your code into an operator panel that runs on your phone.</p>
+        <div class="progress" aria-live="polite">
+          <div class="progress-bar"><span id="progress-fill"></span></div>
+          <span id="progress-text">0 of 0 lessons done</span>
+        </div>
+        <button type="button" id="continue" class="btn btn-primary">Start the first lesson</button>
+      </div>
+      <div id="tracks"></div>
+      <section class="track" aria-labelledby="play-h">
+        <header class="track-head"><h2 id="play-h">Playground</h2><p>Free coding, no tests. Start from one of these.</p></header>
+        <ol id="templates" class="lesson-list plain"></ol>
+      </section>
+    </div>
+  </section>
+
+  <!-- ─────────────── Code ─────────────── -->
+  <section id="view-code" class="view" aria-labelledby="ctx-title" hidden>
+    <div class="wrap wrap-code">
+      <div class="ctx">
+        <div class="ctx-row">
+          <button type="button" id="prev" class="icon-btn" aria-label="Previous lesson">‹</button>
+          <div class="ctx-names">
+            <span id="ctx-track" class="eyebrow"></span>
+            <h1 id="ctx-title"></h1>
+          </div>
+          <button type="button" id="next" class="icon-btn" aria-label="Next lesson">›</button>
+        </div>
+        <details id="lesson" open>
+          <summary>Lesson</summary>
+          <div id="lesson-body" class="prose"></div>
+          <div class="task"><span class="eyebrow">Your task</span><div id="lesson-task"></div></div>
+          <div id="hints" class="hints"></div>
+          <button type="button" id="hint-btn" class="btn btn-quiet">Show a hint</button>
+        </details>
+      </div>
+
+      <div id="editor" class="ed">
+        <div class="ed-gutter" aria-hidden="true"><div></div></div>
+        <div class="ed-main">
+          <pre class="ed-hl" aria-hidden="true"><code></code></pre>
+          <div class="ed-marks" aria-hidden="true"></div>
+          <textarea id="code" aria-label="Python code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea>
+        </div>
+      </div>
+
+      <div id="typing-bar" class="typing">
+        <div id="suggest-sig" class="sig" hidden></div>
+        <div id="suggest-chips" class="chips" aria-label="Suggestions"></div>
+        <div id="keys" class="keys" aria-label="Coding keys">
+          <button type="button" data-key="tab" aria-label="Indent">⇥</button>
+          <button type="button" data-key="untab" aria-label="Unindent">⇤</button>
+          <button type="button" data-key="()">( )</button>
+          <button type="button" data-key=":">:</button>
+          <button type="button" data-key='""'>" "</button>
+          <button type="button" data-key="=">=</button>
+          <button type="button" data-key="[]">[ ]</button>
+          <button type="button" data-key="{}">{ }</button>
+          <button type="button" data-key=".">.</button>
+          <button type="button" data-key=",">,</button>
+          <button type="button" data-key="_">_</button>
+          <button type="button" data-key="#">#</button>
+          <button type="button" data-key="+">+</button>
+          <button type="button" data-key="-">-</button>
+          <button type="button" data-key="*">*</button>
+          <button type="button" data-key="/">/</button>
+          <button type="button" data-key="<">&lt;</button>
+          <button type="button" data-key=">">&gt;</button>
+          <button type="button" data-key="''">' '</button>
+          <button type="button" data-key="left" aria-label="Cursor left">←</button>
+          <button type="button" data-key="right" aria-label="Cursor right">→</button>
+          <button type="button" data-key="undo" aria-label="Undo">↶</button>
+        </div>
+      </div>
+
+      <ul id="problems" class="problems" aria-live="polite"></ul>
+
+      <details id="stdin-box" class="stdin">
+        <summary>Program input <small>for input()</small></summary>
+        <label for="stdin" class="sr">One answer per line</label>
+        <textarea id="stdin" rows="3" placeholder="One answer per line" spellcheck="false" autocapitalize="off"></textarea>
+      </details>
+
+      <div class="actions">
+        <button type="button" id="run" class="btn btn-primary"><span aria-hidden="true">▶</span> Run</button>
+        <button type="button" id="test" class="btn btn-test"><span aria-hidden="true">✓</span> Test</button>
+        <button type="button" id="stop" class="btn btn-quiet" disabled><span aria-hidden="true">■</span> Stop</button>
+        <button type="button" id="reset" class="btn btn-quiet">Reset</button>
+      </div>
+      <div id="reset-confirm" class="confirm" hidden>
+        <span>Replace your code with the starting code?</span>
+        <button type="button" id="reset-yes" class="btn btn-danger">Replace</button>
+        <button type="button" id="reset-no" class="btn btn-quiet">Keep mine</button>
+      </div>
+
+      <div id="done-banner" class="done" hidden>
+        <strong>Lesson complete.</strong>
+        <span id="done-text">Every check passed.</span>
+        <button type="button" id="done-next" class="btn btn-primary">Next lesson</button>
+      </div>
+
+      <section class="out">
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" id="tab-output" aria-selected="true" data-tab="output">Output</button>
+          <button type="button" role="tab" id="tab-tests" aria-selected="false" data-tab="tests">Tests <span id="tests-count"></span></button>
+          <button type="button" role="tab" id="tab-panel" aria-selected="false" data-tab="panel">Panel</button>
+        </div>
+        <div id="pane-output" class="pane" role="tabpanel" aria-labelledby="tab-output"><pre id="output" class="console"><span class="dim">Press Run to see what your program prints.</span></pre></div>
+        <div id="pane-tests" class="pane" role="tabpanel" aria-labelledby="tab-tests" hidden><ul id="tests" class="tests"><li class="dim">Press Test to check your code against the task.</li></ul></div>
+        <div id="pane-panel" class="pane" role="tabpanel" aria-labelledby="tab-panel" hidden>
+          <div id="panel-inline" class="pv"></div>
+          <a class="btn btn-quiet full" href="#panel">Open full screen</a>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <!-- ─────────────── Panel ─────────────── -->
+  <section id="view-panel" class="view view-panel" aria-label="Operator panel" hidden>
+    <div class="wrap">
+      <div id="panel-full" class="pv pv-full"></div>
+      <div class="panel-actions">
+        <button type="button" id="panel-stop" class="btn btn-quiet">■ Stop</button>
+        <button type="button" id="panel-run" class="btn btn-quiet">▶ Run again</button>
+        <a href="#code" class="btn btn-quiet">Edit code</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<nav class="tabbar" aria-label="Main">
+  <a href="#learn" data-view="learn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h7a3 3 0 0 1 3 3v11a2 2 0 0 0-2-2H4z M20 5h-4a3 3 0 0 0-2 1"/><path d="M14 8v11a2 2 0 0 1 2-2h4V5"/></svg>Learn</a>
+  <a href="#code" data-view="code"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></svg>Code</a>
+  <a href="#panel" data-view="panel"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15a5 5 0 0 1 10 0M12 15l2.5-3"/></svg>Panel</a>
+</nav>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

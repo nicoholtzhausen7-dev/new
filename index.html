@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Object Lens</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app">
+
+  <!-- CAMERA VIEW -->
+  <section id="cam" class="view active">
+    <div id="stage">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="overlay"></canvas>
+      <div id="reticle"><span></span></div>
+
+      <header id="topbar">
+        <div id="status" class="chip">Starting…</div>
+        <div class="tools">
+          <button id="btnDetect" class="round on" title="Show built-in detection" aria-label="Toggle built-in detection">
+            <svg viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/></svg>
+          </button>
+          <button id="btnFlip" class="round" title="Switch camera" aria-label="Switch camera">
+            <svg viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><path d="M9 13a3 3 0 0 1 5-2.2M15 13a3 3 0 0 1-5 2.2"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="teachBar" hidden>
+        <div><b>Teaching:</b> <span id="teachName"></span> · <span id="teachCount">0</span> photos</div>
+        <small>Fill the square with the object. Take 5–10 photos from different angles and lighting.</small>
+      </div>
+
+      <button id="match" hidden></button>
+
+      <div id="camControls">
+        <button id="btnLibrary" class="pill">Library <span id="libCount"></span></button>
+        <button id="btnShutter" aria-label="Capture"><span></span></button>
+        <button id="btnTeachDone" class="pill accent" hidden>Done</button>
+        <button id="btnNewHint" class="pill">New object</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- LIBRARY VIEW -->
+  <section id="lib" class="view">
+    <header class="bar">
+      <button class="back" data-go="cam" aria-label="Back to camera">‹ Camera</button>
+      <h1>My objects</h1>
+      <button id="btnAdd" class="pill accent">+ Add</button>
+    </header>
+    <div class="pad">
+      <input id="search" type="search" placeholder="Search name, description, characteristics">
+      <ul id="list"></ul>
+      <p id="empty" class="muted" hidden>No objects yet. Point the camera at something and tap the shutter, or tap “+ Add”.</p>
+
+      <details id="settings">
+        <summary>Settings &amp; backup</summary>
+        <label>Recognition strictness <output id="thOut"></output>
+          <input id="threshold" type="range" min="0.6" max="0.95" step="0.01">
+        </label>
+        <p class="muted">Higher = fewer false matches, but your objects must look closer to the photos you taught.</p>
+        <label class="row"><input id="speak" type="checkbox"> Read out the name when an object is recognised</label>
+        <div class="row gap">
+          <button id="btnExport" class="pill">Export backup</button>
+          <label class="pill file">Import backup<input id="importFile" type="file" accept="application/json,.json" hidden></label>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- OBJECT EDITOR -->
+  <section id="edit" class="view">
+    <header class="bar">
+      <button class="back" id="editBack" aria-label="Back">‹ Back</button>
+      <h1 id="editTitle">Object</h1>
+      <button id="btnSave" class="pill accent">Save</button>
+    </header>
+    <div class="pad">
+      <label>Name<input id="fName" type="text" placeholder="e.g. My blue coffee mug" autocomplete="off"></label>
+      <label>Description<textarea id="fDesc" rows="4" placeholder="What is it? Where is it from? Anything worth remembering."></textarea></label>
+
+      <h2>Characteristics</h2>
+      <ul id="chars"></ul>
+      <form id="charForm" class="row gap">
+        <input id="fChar" type="text" placeholder="Add a characteristic, e.g. Colour: blue" autocomplete="off">
+        <button class="pill accent" type="submit">Add</button>
+      </form>
+
+      <h2>Teach the camera</h2>
+      <p class="muted">Photos let the camera recognise <em>this exact object</em>. Add several from different angles.</p>
+      <div id="samples"></div>
+      <button id="btnTeach" class="pill wide accent">Take photos with camera</button>
+
+      <label>Also show for built-in detection
+        <select id="fLink"><option value="">— none —</option></select>
+      </label>
+      <p class="muted">Optional. If the built-in detector finds this kind of thing (e.g. “cup”), its box will show this object’s name and details.</p>
+
+      <button id="btnDelete" class="pill danger wide">Delete object</button>
+    </div>
+  </section>
+
+  <!-- INFO SHEET -->
+  <div id="sheet" hidden>
+    <div class="card">
+      <button class="close" id="sheetClose" aria-label="Close">×</button>
+      <div id="sheetBody"></div>
+    </div>
+  </div>
+
+  <div id="toast" hidden></div>
+</main>
+
+<div id="loader">
+  <div class="spin"></div>
+  <p id="loadMsg">Loading AI models…</p>
+  <small>First load downloads about 25 MB, then it’s cached.</small>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

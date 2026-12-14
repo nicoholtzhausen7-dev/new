@@ -120,18 +120,40 @@ function thumb() {
 
 /* ---------- models ---------- */
 let coco, net;
+// Model files are hosted with the app (models/) so they load fast and reliably.
+const MODEL_FILES = [["models/mobilenet/group1-shard1of4.bin", 4194304], ["models/mobilenet/group1-shard2of4.bin", 4194304], ["models/mobilenet/group1-shard3of4.bin", 4194304], ["models/mobilenet/group1-shard4of4.bin", 1373484], ["models/mobilenet/model.json", 86414], ["models/coco/group1-shard1of5", 4194304], ["models/coco/group1-shard2of5", 4194304], ["models/coco/group1-shard3of5", 4194304], ["models/coco/group1-shard4of5", 4194304], ["models/coco/group1-shard5of5", 1257312], ["models/coco/model.json", 527315]];
+const mb = n => (n / 1048576).toFixed(1);
+async function prefetch(onBytes) {
+  // Download every model file once (fills the browser cache) so we can show real progress.
+  await Promise.all(MODEL_FILES.map(async ([url]) => {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+    const rd = r.body.getReader();
+    for (;;) { const { done, value } = await rd.read(); if (done) break; onBytes(value.length); }
+  }));
+}
 async function loadModels() {
-  const msg = $('#loadMsg');
+  const msg = $('#loadMsg'), total = MODEL_FILES.reduce((a, f) => a + f[1], 0);
+  let got = 0, last = Date.now();
+  $('#loadActs').hidden = true; $('#loader .spin').hidden = false;
+  const stall = setInterval(() => { if (Date.now() - last > 25000) $('#loadActs').hidden = false; }, 2000);
   try {
-    msg.textContent = 'Loading AI models… (1/2)';
-    net = await mobilenet.load({ version: 2, alpha: 1.0 });
-    msg.textContent = 'Loading AI models… (2/2)';
-    coco = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+    msg.textContent = 'Downloading AI models… 0%';
+    await prefetch(n => {
+      got += n; last = Date.now();
+      msg.textContent = `Downloading AI models… ${Math.min(99, Math.round(got / total * 100))}% (${mb(got)} of ${mb(total)} MB)`;
+    });
+    msg.textContent = 'Starting AI…';
+    [net, coco] = await Promise.all([
+      mobilenet.load({ version: 2, alpha: 1.0, modelUrl: 'models/mobilenet/model.json' }),
+      cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: 'models/coco/model.json' }),
+    ]);
   } catch (e) {
     console.error(e);
-    msg.textContent = 'Could not load the AI models. Check your internet connection and reload.';
+    msg.textContent = 'Could not load the AI models: ' + (e.message || e) + '. Check your connection and tap Retry.';
+    $('#loader .spin').hidden = true; $('#loadActs').hidden = false;
     throw e;
-  }
+  } finally { clearInterval(stall); }
 }
 function embed(canvas) {
   return tf.tidy(() => {
@@ -459,7 +481,11 @@ $('#btnDelete').onclick = () => openSheet(`<h3>Delete “${esc(draft.name)}”?<
   await reload();
   try { await navigator.storage?.persist?.(); } catch {}   // ask the browser not to auto-clear saved objects
   startCamera();
-  try { await loadModels(); $('#loader').hidden = true; loop(); }
-  catch { $('#loader').querySelector('.spin').hidden = true; setTimeout(() => $('#loader').hidden = true, 4000); }
+  const start = async () => {
+    try { await loadModels(); $('#loader').hidden = true; loop(); } catch {}
+  };
+  $('#btnRetry').onclick = start;
+  $('#btnSkip').onclick = () => { $('#loader').hidden = true; setStatus('AI not loaded — library only'); };
+  start();
 })();
 }

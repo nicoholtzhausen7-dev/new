@@ -123,7 +123,11 @@
 <div id="loader">
   <div class="spin"></div>
   <p id="loadMsg">Loading AI models…</p>
-  <small>First load downloads about 25 MB, then it’s cached.</small>
+  <small>First time only: about 31 MB. Wi‑Fi recommended.</small>
+  <div id="loadActs" class="row gap" hidden style="margin-top:14px">
+    <button id="btnRetry" class="pill accent">Retry</button>
+    <button id="btnSkip" class="pill">Open library without AI</button>
+  </div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>

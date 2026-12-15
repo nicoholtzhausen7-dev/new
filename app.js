@@ -21,6 +21,8 @@ const settings = {
   detect: store.get('detect', true),
   facing: store.get('facing', 'environment'),
   scan: store.get('scan', true),
+  geo: store.get('geo', true),
+  nearOnly: store.get('nearOnly', true),
 };
 const saveSetting = (k, v) => { settings[k] = v; store.set(k, v); };
 
@@ -69,6 +71,162 @@ function go(v) {
   else $('#pop').hidden = true;
 }
 document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
+
+/* ---------- location (GPS) & compass ----------
+ * Each object remembers where it was when you saved it, taught it photos, or pinned it.
+ * Phone GPS is typically good to about 3–10 m outdoors and 5–20 m indoors: enough to tell
+ * areas and rooms apart, not two parts mounted next to each other.
+ */
+let here = null, geoWatch = null, geoErr = '', heading = null, pinBuf = null;
+const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
+function distM(a, b) {
+  const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+function bearingTo(a, b) {
+  const y = Math.sin(rad(b.lon - a.lon)) * Math.cos(rad(b.lat));
+  const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lon - a.lon));
+  return (deg(Math.atan2(y, x)) + 360) % 360;
+}
+// a phone standing still may not send new readings, so the last fix stays valid while GPS is being watched
+const fresh = () => settings.geo && here && (geoWatch != null && !geoErr || Date.now() - here.t < 60000) ? here : null;
+const fixNow = () => { const h = fresh(); return h ? { lat: h.lat, lon: h.lon, acc: Math.round(h.acc * 10) / 10, t: h.t } : null; };
+const fmtDist = m => m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
+const fmtWhen = t => new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const PIN = '<svg class="pin" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-6.4 7-12a7 7 0 1 0-14 0c0 5.6 7 12 7 12z"/><circle cx="12" cy="10" r="2.6"/></svg>';
+const ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l6 16-6-4-6 4z"/></svg>';
+
+// average several readings, trusting accurate ones more
+function meanLoc(list) {
+  const pts = list.filter(p => p && isFinite(p.lat) && isFinite(p.acc));
+  if (!pts.length) return null;
+  let w = 0, lat = 0, lon = 0;
+  for (const p of pts) { const k = 1 / Math.max(1, p.acc) ** 2; w += k; lat += p.lat * k; lon += p.lon * k; }
+  return { lat: lat / w, lon: lon / w, acc: Math.max(3, Math.round(Math.min(...pts.map(p => p.acc)) * 10) / 10), t: Math.max(...pts.map(p => p.t || 0)) };
+}
+// an object's location comes from where its photos were taken, unless you pinned it by hand
+function refreshLoc(o) {
+  if (o.loc?.pinned) return;
+  const l = meanLoc((o.samples || []).map(s => s.loc));
+  if (l) o.loc = l;
+}
+// objects that could be here: far-away ones are skipped, so an identical part elsewhere can't be confused with this one
+function nearHere(o) {
+  const h = fresh();
+  if (!settings.nearOnly || !h || !o.loc) return true;
+  return distM(h, o.loc) <= o.loc.acc + h.acc + 30;
+}
+function locText(o) {
+  if (!o.loc) return '';
+  const h = fresh(), d = h && distM(h, o.loc);
+  return `Saved location ±${Math.round(o.loc.acc)} m` + (h ? ` · ${d <= Math.max(4, (h.acc + o.loc.acc) * 0.6) ? 'right here' : fmtDist(d) + ' from you'}` : '');
+}
+
+function startGeo() {
+  if (!settings.geo) return updateGeoChip();
+  if (!navigator.geolocation) { geoErr = 'No GPS in this browser'; return updateGeoChip(); }
+  if (geoWatch != null) return;
+  geoWatch = navigator.geolocation.watchPosition(p => {
+    here = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() };
+    geoErr = ''; updateGeoChip();
+    if (pinBuf) pinBuf.push(here);
+  }, e => {
+    geoErr = e.code === 1 ? 'Location blocked' : 'No GPS signal';
+    if (e.code === 1) stopGeo();
+    updateGeoChip();
+  }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+}
+function stopGeo() { if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch); geoWatch = null; }
+setInterval(updateGeoChip, 2000);
+const nearbyList = () => { const h = fresh(); return h ? objects.filter(o => o.loc).map(o => ({ o, d: distM(h, o.loc), b: bearingTo(h, o.loc) })).sort((a, b) => a.d - b.d) : []; };
+function updateGeoChip() {
+  const c = $('#geoChip'); if (!c) return;
+  c.hidden = !settings.geo;
+  if (!settings.geo) return;
+  const h = fresh(), n = nearbyList().filter(r => r.d <= Math.max(50, (h?.acc || 0) * 3)).length;
+  const txt = h ? `±${Math.round(h.acc)} m${n ? ` · ${n} nearby` : ''}` : geoErr || 'Finding GPS…';
+  const cls = 'chip geo ' + (!h ? 'bad' : h.acc <= 10 ? 'good' : h.acc <= 25 ? 'fair' : 'bad');
+  if (c._t !== txt) { c.innerHTML = PIN + `<span>${esc(txt)}</span>`; c._t = txt; }
+  if (c.className !== cls) c.className = cls;
+}
+
+// compass: which way the back camera is pointing (degrees clockwise from north)
+function cameraHeading(a, b, g) {
+  a = rad(a); b = rad(b); g = rad(g);
+  const x = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
+  const y = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
+  if (Math.hypot(x, y) < 0.35) return (360 - deg(a)) % 360;   // phone lying flat: use the top edge
+  return (deg(Math.atan2(x, y)) + 360) % 360;
+}
+function onOrient(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === 'number') h = e.webkitCompassHeading;           // iPhone
+  else if ((e.absolute || e.type === 'deviceorientationabsolute') && e.alpha != null) h = cameraHeading(e.alpha, e.beta || 0, e.gamma || 0);
+  if (h == null || isNaN(h)) return;
+  if (heading == null) heading = h;
+  else { const d = ((h - heading + 540) % 360) - 180; heading = (heading + d * 0.25 + 360) % 360; }
+}
+let compassOn = false, compassAsked = false;
+function startCompass(fromTap) {
+  if (!compassOn) {
+    compassOn = true;
+    addEventListener('deviceorientationabsolute', onOrient);   // Android (only true-north readings are used)
+    addEventListener('deviceorientation', onOrient);           // iPhone (webkitCompassHeading)
+  }
+  // iPhone only sends compass readings after asking, and the question must come from a tap
+  if (fromTap && heading == null && !compassAsked && typeof DeviceOrientationEvent !== 'undefined' &&
+      typeof DeviceOrientationEvent.requestPermission === 'function') {
+    compassAsked = true;
+    DeviceOrientationEvent.requestPermission().catch(() => {});
+  }
+}
+
+/* nearby list & find mode */
+let findId = null;
+function openNearby() {
+  startCompass(true);
+  const h = fresh();
+  if (!settings.geo) return openSheet('<h3>Nearby</h3><p>Location is turned off. Turn it on in Library → Settings.</p>');
+  if (!h) return openSheet(`<h3>Nearby</h3><p>${esc(geoErr || 'Waiting for a GPS fix… Being near a window helps.')}</p>`);
+  const list = nearbyList().slice(0, 50);
+  openSheet(`<h3>Nearby</h3><p class="muted">Your position ±${Math.round(h.acc)} m. Distances are approximate. Tap one to be guided to it.</p>` +
+    (list.length ? `<ul class="near">${list.map(r => `<li><button data-a="f${esc(r.o.id)}">
+      <span class="arr" data-b="${r.b.toFixed(1)}">${ARROW}</span>
+      <span class="t"><b>${esc(r.o.name)}</b><small>${esc([r.o.num, r.o.type].filter(Boolean).join(' · ') || r.o.desc || '')}</small></span>
+      <span class="d">${fmtDist(r.d)}</span></button></li>`).join('')}</ul>`
+      : '<p>None of your objects has a location yet. Objects get one when you save them or add photos on the camera with location on.</p>'),
+    Object.fromEntries(list.map(r => ['f' + r.o.id, () => startFind(r.o.id)])));
+}
+function startFind(id) { findId = id; $('#find').hidden = false; if (view !== 'cam') go('cam'); }
+function stopFind() { findId = null; $('#find').hidden = true; }
+$('#findStop').onclick = stopFind;
+$('#geoChip').onclick = openNearby;
+// keep the nearby arrows and the find arrow pointing the right way (called every frame)
+function updateGeoUI() {
+  if (!$('#sheet').hidden) for (const a of document.querySelectorAll('#sheet .arr')) {
+    a.style.visibility = heading == null ? 'hidden' : '';
+    if (heading != null) a.style.transform = `rotate(${(+a.dataset.b - heading).toFixed(0)}deg)`;
+  }
+  if (!findId) return;
+  const o = objects.find(x => x.id === findId);
+  if (!o?.loc) return stopFind();
+  const h = fresh(), inView = tracks.get(o.id)?.confirmed;
+  let main, sub = '', rot = null;
+  if (inView) main = 'In view ✓';
+  else if (!h) main = geoErr || 'Waiting for GPS…';
+  else {
+    const d = distM(h, o.loc), close = d <= Math.max(4, (h.acc + o.loc.acc) * 0.6);
+    main = close ? 'You’re there — look around' : `${fmtDist(d)} away`;
+    sub = `±${Math.round(h.acc + o.loc.acc)} m` + (heading == null ? ' · no compass' : '');
+    if (!close && heading != null) rot = bearingTo(h, o.loc) - heading;
+  }
+  const html = `<b>${esc(o.name)}${o.num ? ' · ' + esc(o.num) : ''}</b><span>${esc(main)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}`;
+  const t = $('#findText'); if (t._h !== html) { t.innerHTML = html; t._h = html; }
+  const a = $('#findArrow');
+  a.style.visibility = rot == null ? 'hidden' : '';
+  if (rot != null) a.style.transform = `rotate(${rot.toFixed(0)}deg)`;
+}
 
 /* ---------- camera & geometry ---------- */
 const ACC = '#ff6b4a';
@@ -224,9 +382,9 @@ function thumbOf(src, r) {
   return t.toDataURL('image/jpeg', 0.75);
 }
 // A teaching photo: a tight and a loose crop, so it matches close-ups and wider views.
-async function makeSample(src, r) {
+async function makeSample(src, r, loc) {
   const [emb, emb2] = await engineCall('embed', { src: await engineSrc(src), regions: [pad(r, 0.1), pad(r, 0.45)] });
-  return { id: uid(), emb, emb2, thumb: thumbOf(src, pad(r, 0.1)) };
+  return { id: uid(), emb, emb2, thumb: thumbOf(src, pad(r, 0.1)), ...(loc ? { loc } : {}) };
 }
 function cosine(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
 // Similarity of an embedding to each of your objects. The best teaching photo counts most, with support
@@ -235,7 +393,7 @@ function cosine(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] 
 function scoreAll(e, wide = false) {
   const out = [];
   for (const o of objects) {
-    if (!o.samples?.length) continue;
+    if (!o.samples?.length || !nearHere(o)) continue;
     const sims = o.samples.map(s => Math.max(cosine(e, s.emb), wide && s.emb2 ? cosine(e, s.emb2) : -1)).sort((a, b) => b - a);
     const [s1, s2 = s1, s3 = s2] = sims;
     out.push({ o, score: (2 * s1 + s2 + s3) / 4 });
@@ -391,7 +549,7 @@ const work = document.createElement('canvas'), wctx = work.getContext('2d');
 async function tick() {
   const t0 = performance.now();
   const scan = settings.scan && !teach && objects.some(o => o.samples?.length);
-  const linked = objects.filter(o => o.link);
+  const linked = objects.filter(o => o.link && nearHere(o));
   if (!scan) for (const [id, t] of tracks) if (!t.link) tracks.delete(id);
   if (!settings.detect && !scan && !linked.length) { preds = []; tracks.clear(); return; }
 
@@ -497,6 +655,7 @@ function renderLoop() {
       } catch (e) { console.error(e); }
     }
     draw();
+    updateGeoUI();
     frames++;
     const now = performance.now();
     if (now - fpsT > 1000) { stats.fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
@@ -602,8 +761,8 @@ function renderTags(list, W, H, topMin) {
   for (const { t, sb } of items) {
     let el = tagEls.get(t.id);
     if (!el) { el = document.createElement('button'); el.className = 'tagb'; el.dataset.id = t.id; $('#tags').append(el); tagEls.set(t.id, el); }
-    const o = t.o, chips = (o.chars || []).slice(0, 3);
-    const html = `<b>${esc(o.name)}</b><span class="pc">${t.link ? esc(o.link) : pct(t.score)}</span>` +
+    const o = t.o, chips = [o.type, ...(o.chars || [])].filter(Boolean).slice(0, 3);
+    const html = `<b>${esc(o.name)}</b>${o.num ? `<span class="num">${esc(o.num)}</span>` : ''}<span class="pc">${t.link ? esc(o.link) : pct(t.score)}</span>` +
       (o.desc ? `<small>${esc(o.desc)}</small>` : '') +
       (chips.length ? `<span class="chips">${chips.map(c => `<span>${esc(c)}</span>`).join('')}</span>` : '');
     if (el._h !== html) { el.innerHTML = html; el._h = html; }
@@ -663,7 +822,7 @@ overlay.addEventListener('click', ev => {
 
 async function selectAt(vx, vy, hint) {
   if (!engine) return toast('The AI is still loading');
-  const track = trackAt(vx, vy), live = !frozen, m0 = [motion.x, motion.y];
+  const track = trackAt(vx, vy), live = !frozen, m0 = [motion.x, motion.y], loc = fixNow();
   if (live) snapFrame();             // the camera keeps running; work on a still copy of this moment
   const token = ++selToken;
   sel = { pt: [vx, vy], busy: true, live, m0, t: performance.now() }; renderPop(); chrome();
@@ -671,7 +830,7 @@ async function selectAt(vx, vy, hint) {
   if (token !== selToken) return;
   const coco = predAt(vx, vy);
   const region = seg?.box || hint || (coco && bboxOf(coco)) || around(vx, vy);
-  const sample = await makeSample(frame, region);
+  const sample = await makeSample(frame, region, loc);
   if (token !== selToken) return;
   sel = { pt: [vx, vy], live, m0, t: sel.t, region, outline: seg?.canvas || null, coco, track: track && { id: track.id, score: track.score }, sample };
   identify(); renderPop();
@@ -702,10 +861,12 @@ function renderPop() {
   const m = sel.match, o = m && objects.find(x => x.id === m.o.id);
   const added = sel.added ? '<button class="pill" disabled>Photo added ✓</button>' : '';
   if (o) {
+    const ids = [o.num, o.type].filter(Boolean).map(esc).join(' · ');
     p.innerHTML = head(o.samples?.[0]?.thumb || sel.sample.thumb, esc(o.name),
-        m.viaLink ? `Detected as ${esc(sel.coco.class)} · ${pct(m.score)}` : `Recognised · ${pct(m.score)} match`) +
+        (ids ? `<b class="ids">${ids}</b><br>` : '') + (m.viaLink ? `Detected as ${esc(sel.coco.class)} · ${pct(m.score)}` : `Recognised · ${pct(m.score)} match`)) +
       `<div class="pb">${o.desc ? `<p>${esc(o.desc)}</p>` : '<p class="muted">No description yet — tap Edit to add one.</p>'}
-        ${o.chars?.length ? `<h4>Characteristics</h4><ul class="kv">${o.chars.map(charHtml).join('')}</ul>` : ''}
+        ${o.part || o.chars?.length ? `<h4>Details</h4><ul class="kv">${o.part ? charHtml('Part / model: ' + o.part) : ''}${(o.chars || []).map(charHtml).join('')}</ul>` : ''}
+        ${o.loc ? `<p class="muted loc">${PIN}${esc(locText(o))}</p>` : ''}
         ${sel.coco && !m.viaLink ? `<p class="muted">Built-in detector also sees: ${esc(sel.coco.class)}</p>` : ''}</div>
       <div class="acts"><button class="pill accent" data-p="edit">Edit</button>
         ${added || '<button class="pill" data-p="add">Add this photo</button>'}
@@ -758,7 +919,7 @@ $('#pop').onclick = async e => {
 
 async function addSample(o, shot) {
   o = objects.find(x => x.id === o.id) || o;
-  o.samples = [...(o.samples || []), shot]; o.updated = Date.now();
+  o.samples = [...(o.samples || []), shot]; o.updated = Date.now(); refreshLoc(o);
   await dbPut(o); await reload(); closeSheet(); toast(`Photo added to ${o.name} (${o.samples.length})`);
 }
 function pickExisting(shot, done) {
@@ -798,7 +959,7 @@ async function teachTap(vx, vy) {
     flashSel = { pt: [vx, vy], busy: true, until: Infinity, live: true, m0 };
     const seg = await segmentAt(frame, vx, vy), coco = predAt(vx, vy);
     const region = seg?.box || (coco && bboxOf(coco)) || around(vx, vy);
-    teach.samples.push(await makeSample(frame, region));
+    teach.samples.push(await makeSample(frame, region, fixNow()));
     $('#teachCount').textContent = teach.samples.length;
     flashSel = { pt: [vx, vy], region, outline: seg?.canvas, until: performance.now() + 900, live: true, m0 };
     stage.animate?.([{ filter: 'brightness(1.6)' }, { filter: 'none' }], { duration: 200 });
@@ -827,15 +988,19 @@ $('#btnDetect').onclick = () => {
 
 /* ---------- library ---------- */
 $('#search').oninput = renderList;
+$('#sort').value = store.get('sort', 'recent');
+$('#sort').onchange = e => { store.set('sort', e.target.value); renderList(); };
 function renderList() {
   const q = $('#search').value.trim().toLowerCase();
-  const list = objects.filter(o => !q || [o.name, o.desc, o.link, ...(o.chars || [])].join(' ').toLowerCase().includes(q));
+  const h = fresh(), dist = o => h && o.loc ? distM(h, o.loc) : Infinity;
+  let list = objects.filter(o => !q || [o.name, o.num, o.type, o.part, o.desc, o.link, ...(o.chars || [])].join(' ').toLowerCase().includes(q));
+  if ($('#sort').value === 'near') list = [...list].sort((a, b) => dist(a) - dist(b));
   $('#list').innerHTML = list.map(o => `
     <li data-id="${esc(o.id)}">
       ${o.samples?.[0] ? `<img src="${o.samples[0].thumb}" alt="">` : '<span class="ph">?</span>'}
-      <div class="t"><b>${esc(o.name)}</b>
-        <small>${esc(o.desc || 'No description')}</small>
-        <span class="tag">${o.chars?.length || 0} characteristics · ${o.samples?.length || 0} photos</span></div>
+      <div class="t"><b>${esc(o.name)}${o.num ? ` <span class="num">${esc(o.num)}</span>` : ''}</b>
+        <small>${esc([o.type, o.part].filter(Boolean).join(' · ') || o.desc || 'No description')}</small>
+        <span class="tag">${o.chars?.length || 0} details · ${o.samples?.length || 0} photos${o.loc ? ' · ' + (isFinite(dist(o)) ? fmtDist(dist(o)) + ' away' : 'location saved') : ''}</span></div>
     </li>`).join('');
   $('#empty').hidden = objects.length > 0;
 }
@@ -849,6 +1014,10 @@ $('#speak').checked = settings.speak;
 $('#speak').onchange = e => saveSetting('speak', e.target.checked);
 $('#scan').checked = settings.scan;
 $('#scan').onchange = e => saveSetting('scan', e.target.checked);
+$('#geo').checked = settings.geo;
+$('#geo').onchange = e => { saveSetting('geo', e.target.checked); e.target.checked ? startGeo() : (stopGeo(), stopFind(), updateGeoChip()); };
+$('#nearOnly').checked = settings.nearOnly;
+$('#nearOnly').onchange = e => saveSetting('nearOnly', e.target.checked);
 $('#btnDetect').classList.toggle('on', settings.detect);
 
 $('#btnExport').onclick = () => {
@@ -890,6 +1059,8 @@ linkSel.innerHTML += COCO.map(c => `<option value="${c}">${c}</option>`).join(''
 function renderEditor() {
   $('#editTitle').textContent = isNew ? 'New object' : draft.name || 'Object';
   $('#fName').value = draft.name; $('#fDesc').value = draft.desc; linkSel.value = draft.link || '';
+  $('#fNum').value = draft.num || ''; $('#fType').value = draft.type || ''; $('#fPart').value = draft.part || '';
+  renderLoc();
   $('#chars').innerHTML = draft.chars.map((c, i) => `
     <li><input type="text" value="${esc(c)}" data-i="${i}" aria-label="Characteristic ${i + 1}">
     <button data-del="${i}" aria-label="Remove">×</button></li>`).join('');
@@ -897,7 +1068,46 @@ function renderEditor() {
     <div class="sample"><img src="${s.thumb}" alt="Teaching photo ${i + 1}"><button data-ds="${i}" aria-label="Remove photo">×</button></div>`).join('');
   $('#btnDelete').hidden = isNew;
 }
-const syncFields = () => { draft.name = $('#fName').value.trim(); draft.desc = $('#fDesc').value.trim(); draft.link = linkSel.value; };
+const syncFields = () => {
+  draft.name = $('#fName').value.trim(); draft.desc = $('#fDesc').value.trim(); draft.link = linkSel.value;
+  draft.num = $('#fNum').value.trim(); draft.type = $('#fType').value.trim(); draft.part = $('#fPart').value.trim();
+};
+// the Location section of the editor
+function renderLoc() {
+  refreshLoc(draft);
+  const l = draft.loc, h = fresh();
+  $('#locBox').innerHTML = l
+    ? `${PIN}<span><b>${l.pinned ? 'Pinned' : 'From its photos'}</b> · ±${Math.round(l.acc)} m · ${esc(fmtWhen(l.t || Date.now()))}` +
+      (h ? `<br>${esc(fmtDist(distM(h, l)))} from you now` : '') + '</span>'
+    : `${PIN}<span>No location yet.${settings.geo ? '' : ' Location is turned off in Settings.'}</span>`;
+  $('#mapLink').hidden = !l;
+  if (l) $('#mapLink').href = `https://www.google.com/maps/search/?api=1&query=${l.lat.toFixed(6)},${l.lon.toFixed(6)}`;
+  $('#btnUnpin').hidden = !l;
+}
+// take several GPS readings while standing next to the object and average them
+$('#btnPin').onclick = async () => {
+  if (!navigator.geolocation) return toast('No GPS in this browser');
+  if (!settings.geo) { saveSetting('geo', true); $('#geo').checked = true; startGeo(); }
+  const b = $('#btnPin'); b.disabled = true;
+  // collect the readings the phone sends over the next ~10 s (plus the latest one if it is recent)
+  const got = pinBuf = here && Date.now() - here.t < 10000 ? [here] : [];
+  const t0 = Date.now();
+  await new Promise(res => {
+    const iv = setInterval(() => {
+      const s = Math.ceil((10000 - (Date.now() - t0)) / 1000);
+      b.textContent = got.length ? `Measuring… ${got.length} reading${got.length > 1 ? 's' : ''}, ±${Math.round(Math.min(...got.map(g => g.acc)))} m · ${s}s`
+                                 : `Waiting for GPS… ${s}s`;
+      if (got.length >= 10 || Date.now() - t0 >= 10000 || geoErr && !got.length) { clearInterval(iv); res(); }
+    }, 250);
+  });
+  pinBuf = null;
+  b.disabled = false; b.textContent = 'Pin to where I am now';
+  if (!got.length && fresh()) got.push(fresh());   // phone standing still: no new readings, the last one is still valid
+  const l = meanLoc(got);
+  if (!l) return toast('Could not get a GPS reading here');
+  syncFields(); draft.loc = { ...l, pinned: true }; renderLoc(); toast(`Pinned (±${Math.round(l.acc)} m)`);
+};
+$('#btnUnpin').onclick = () => { syncFields(); draft.loc = null; draft.samples.forEach(s => delete s.loc); renderLoc(); };
 $('#charForm').onsubmit = e => {
   e.preventDefault();
   const v = $('#fChar').value.trim(); if (!v) return;
@@ -911,6 +1121,7 @@ $('#btnTeach').onclick = () => { syncFields(); startTeach(); };
 async function save() {
   syncFields();
   draft.chars = draft.chars.map(c => c.trim()).filter(Boolean);
+  refreshLoc(draft);
   if (!draft.name) { toast('Give it a name first'); $('#fName').focus(); return false; }
   draft.updated = Date.now();
   await dbPut(draft); await reload();
@@ -933,7 +1144,7 @@ $('#btnDelete').onclick = () => openSheet(`<h3>Delete “${esc(draft.name)}”?<
 (async () => {
   await reload();
   try { await navigator.storage?.persist?.(); } catch {}   // ask the browser not to auto-clear saved objects
-  startCamera();
+  startCamera(); startGeo(); startCompass(false);
   const start = async () => {
     try {
       await loadModels();

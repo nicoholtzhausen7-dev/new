@@ -23,7 +23,10 @@
       <div id="tags"></div>
 
       <header id="topbar">
-        <div id="status" class="chip">Starting…</div>
+        <div class="left">
+          <div id="status" class="chip">Starting…</div>
+          <button id="geoChip" class="chip geo" hidden aria-label="Location and nearby objects"></button>
+        </div>
         <div class="tools">
           <button id="btnResume" class="pill accent" hidden>Resume camera</button>
           <button id="btnDetect" class="round on" title="Show everyday objects" aria-label="Show everyday objects">
@@ -38,6 +41,12 @@
       <div id="teachBar" hidden>
         <div><b>Teaching:</b> <span id="teachName"></span> · <span id="teachCount">0</span> photos</div>
         <small>Tap your object on the screen to add a photo. Take 5–10 from different angles, distances and lighting.</small>
+      </div>
+
+      <div id="find" hidden>
+        <span id="findArrow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2l6 16-6-4-6 4z"/></svg></span>
+        <div id="findText"></div>
+        <button id="findStop" aria-label="Stop guiding">×</button>
       </div>
 
       <div id="hint">Tap any object to identify it</div>
@@ -60,7 +69,10 @@
       <button id="btnAdd" class="pill accent">+ Add</button>
     </header>
     <div class="pad">
-      <input id="search" type="search" placeholder="Search name, description, characteristics">
+      <div class="row gap">
+        <input id="search" type="search" placeholder="Search name, number, type, details">
+        <select id="sort" aria-label="Sort" class="sort"><option value="recent">Recent</option><option value="near">Nearest</option></select>
+      </div>
       <ul id="list"></ul>
       <p id="empty" class="muted" hidden>No objects yet. On the camera, tap any object and choose “Save as new object”, or tap “+ Add”.</p>
 
@@ -72,6 +84,9 @@
         <p class="muted">Higher = fewer false matches, but your objects must look closer to the photos you taught.</p>
         <label class="row"><input id="scan" type="checkbox"> Scan the whole view for my objects</label>
         <label class="row"><input id="speak" type="checkbox"> Read out the name when one of my objects appears</label>
+        <label class="row"><input id="geo" type="checkbox"> Remember where objects are (uses GPS)</label>
+        <label class="row"><input id="nearOnly" type="checkbox"> Only recognise objects saved near where I am</label>
+        <p class="muted">GPS is usually accurate to 3–10 m outdoors and 5–20 m indoors. It tells areas apart (this room, that end of the plant), not parts mounted side by side. Your location is stored only on this phone.</p>
         <div class="row gap">
           <button id="btnExport" class="pill">Export backup</button>
           <label class="pill file">Import backup<input id="importFile" type="file" accept="application/json,.json" hidden></label>
@@ -88,10 +103,22 @@
       <button id="btnSave" class="pill accent">Save</button>
     </header>
     <div class="pad">
-      <label>Name<input id="fName" type="text" placeholder="e.g. My blue coffee mug" autocomplete="off"></label>
+      <label>Name<input id="fName" type="text" placeholder="e.g. Conveyor 3 drive motor" autocomplete="off"></label>
+      <div class="two">
+        <label>Number / tag<input id="fNum" type="text" placeholder="e.g. PX-101" autocomplete="off"></label>
+        <label>Type<input id="fType" type="text" list="types" placeholder="e.g. Proximity sensor" autocomplete="off"></label>
+      </div>
+      <label>Part / model<input id="fPart" type="text" placeholder="e.g. IFM IFS204" autocomplete="off"></label>
+      <datalist id="types">
+        <option value="Motor"><option value="Gearbox"><option value="Proximity sensor"><option value="Photo eye">
+        <option value="Solenoid valve"><option value="Limit switch"><option value="Pressure switch"><option value="Encoder">
+        <option value="Drive / VFD"><option value="Contactor"><option value="Cylinder"><option value="Pump">
+        <option value="Valve"><option value="Junction box"><option value="E-stop"><option value="Other">
+      </datalist>
       <label>Description<textarea id="fDesc" rows="4" placeholder="What is it? Where is it from? Anything worth remembering."></textarea></label>
 
       <h2>Characteristics</h2>
+      <p class="muted">Write them as <b>Label: value</b>, e.g. <i>Voltage: 24 VDC</i> or <i>PLC input: I:3/4</i>.</p>
       <ul id="chars"></ul>
       <form id="charForm" class="row gap">
         <input id="fChar" type="text" placeholder="Add a characteristic, e.g. Colour: blue" autocomplete="off">
@@ -102,6 +129,15 @@
       <p class="muted">Photos let the camera recognise <em>this exact object</em> anywhere in the picture. Add several from different angles.</p>
       <div id="samples"></div>
       <button id="btnTeach" class="pill wide accent">Take photos with camera</button>
+
+      <h2>Location</h2>
+      <div id="locBox" class="locbox"></div>
+      <div class="row gap wrap">
+        <button id="btnPin" class="pill">Pin to where I am now</button>
+        <a id="mapLink" class="pill" target="_blank" rel="noopener" hidden>Open in Maps</a>
+        <button id="btnUnpin" class="pill" hidden>Remove location</button>
+      </div>
+      <p class="muted">Saved automatically when you save it or add photos on the camera. For the best accuracy, stand right next to it and tap Pin — it averages several GPS readings.</p>
 
       <label>Also show for built-in detection
         <select id="fLink"><option value="">— none —</option></select>

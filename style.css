@@ -28,7 +28,7 @@ button{cursor:pointer}
 .round svg{width:22px;height:22px;fill:none;stroke:#fff;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .round.on{background:var(--accent)}
 
-#teachBar{position:absolute;left:12px;right:12px;top:calc(var(--safe-t) + 70px);
+#teachBar{position:absolute;left:12px;right:12px;top:calc(var(--safe-t) + 104px);
   background:rgba(0,0,0,.7);border:1px solid var(--accent);border-radius:14px;padding:10px 14px;font-size:15px}
 #teachBar small{color:var(--muted);display:block;margin-top:2px}
 
@@ -49,9 +49,10 @@ button{cursor:pointer}
 
 #pop{position:absolute;left:12px;right:12px;margin:0 auto;max-width:520px;max-height:48%;overflow-y:auto;z-index:5;
   background:#fff;color:#111;border-radius:20px;box-shadow:0 14px 44px rgba(0,0,0,.5);animation:pop .18s ease-out}
-#pop.top{top:calc(var(--safe-t) + 66px)}
+#pop.top{top:calc(var(--safe-t) + 102px)}
 #pop.bottom{bottom:calc(var(--safe-b) + 14px)}
 #pop.left,#pop.right{top:calc(var(--safe-t) + 66px);width:min(400px,46%);max-height:calc(100% - var(--safe-t) - 80px);margin:0}
+#pop.left{top:calc(var(--safe-t) + 102px);max-height:calc(100% - var(--safe-t) - 116px)}
 #pop.left{left:12px;right:auto}
 #pop.right{right:12px;left:auto}
 @keyframes pop{from{opacity:0;transform:scale(.96)}}
@@ -151,3 +152,41 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent)}
 .spin{width:44px;height:44px;border-radius:50%;border:4px solid var(--line);border-top-color:var(--accent);animation:sp 1s linear infinite}
 @keyframes sp{to{transform:rotate(1turn)}}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+
+/* location */
+#topbar .left{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.chip.geo{border:0;color:#fff;display:inline-flex;align-items:center;gap:6px;min-height:32px;cursor:pointer}
+.chip.geo .pin{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2}
+.chip.geo.good .pin{stroke:#3ddc97}.chip.geo.fair .pin{stroke:#ffd166}.chip.geo.bad .pin{stroke:#ff8a7a}
+.pin{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;vertical-align:-2px;margin-right:5px;flex:none}
+#pop .loc{display:flex;align-items:center;margin-top:10px}
+.locbox{display:flex;gap:8px;align-items:flex-start;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:15px}
+.locbox .pin{margin-top:3px;stroke:var(--accent)}
+.row.wrap{flex-wrap:wrap;margin-top:10px}
+a.pill{display:inline-flex;align-items:center;text-decoration:none;color:inherit}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.sort{width:auto;margin:0;flex:none}
+.num{display:inline-block;font-size:12px;font-weight:700;background:#111;color:#fff;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:1px}
+#list .num{background:var(--accent)}
+#pop .ids{color:#111;font-size:13px}
+
+#find{position:absolute;left:50%;transform:translateX(-50%);top:calc(var(--safe-t) + 104px);z-index:4;
+  display:flex;align-items:center;gap:12px;background:rgba(0,0,0,.72);backdrop-filter:blur(8px);color:#fff;
+  border:1px solid var(--accent);border-radius:18px;padding:10px 8px 10px 14px;max-width:calc(100% - 24px)}
+#findArrow{width:46px;height:46px;flex:none;display:grid;place-items:center;transition:transform .15s linear}
+#findArrow svg{width:40px;height:40px;fill:var(--accent);stroke:#fff;stroke-width:1}
+#findText{display:flex;flex-direction:column;line-height:1.3;min-width:0}
+#findText b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#findText span{font-size:17px}
+#findText small{color:#bbb;font-size:12px}
+#findStop{border:0;background:none;color:#ccc;font-size:24px;width:44px;height:44px;flex:none}
+
+.near{list-style:none;padding:0;margin:8px 0 0}
+.near button{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:none;border:0;
+  border-bottom:1px solid var(--line);padding:10px 2px;min-height:56px}
+.near .arr{width:34px;height:34px;flex:none;display:grid;place-items:center;transition:transform .15s linear}
+.near .arr svg{width:28px;height:28px;fill:var(--accent)}
+.near .t{flex:1;min-width:0}
+.near .t b,.near .t small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.near .t small{color:var(--muted)}
+.near .d{font-weight:600;white-space:nowrap}

@@ -12,7 +12,26 @@ An AI camera for your phone that runs in the browser.
   Write a characteristic as `Label: value` (e.g. `Colour: blue`) and it shows as a neat two-column row.
 - **Teach it to recognise your objects:** tap “Take photos with camera”, then tap your object on screen 5–10 times
   from different angles. If the camera isn't sure, the popup asks “Could it be …?” and one tap teaches it.
+- **Equipment fields:** each object can have a **tag number** (e.g. `M-301`), a **type** (Motor, Proximity sensor,
+  Photo eye, Solenoid valve…) and a **part / model**. They show on the labels, the popup and in the library search.
+- **Remembers where each object is (GPS):** see below.
 - Search your library, optionally read names aloud, and adjust recognition strictness.
+
+## Locations (GPS)
+- When you save an object or add photos of it, the phone's GPS position is stored with it. The object's location is
+  the average of those, weighted by how accurate each reading was.
+- For the best accuracy, stand right next to the object, open it in the library and tap **Pin to where I am now**.
+  This averages GPS readings for about 10 seconds. **Open in Maps** shows the spot.
+- The chip at the top left shows your GPS accuracy and how many saved objects are nearby. Tap it for the
+  **Nearby** list, with distances and arrows. Tap an object to be **guided** to it: an arrow points the way and the
+  distance counts down until it says "You're there — look around" and then "In view ✓".
+- **Only recognise objects saved near where I am** (Settings): the camera only looks for objects saved close to where you are.
+  This keeps two similar parts in different places from being mixed up.
+- **Library → sort by Nearest** lists what's around you first.
+- **Accuracy:** phone GPS is typically ±3–10 m outdoors and ±10–30 m indoors (worse deep inside buildings, better
+  near windows). It tells you which area or room you're in, not which of two sensors a metre apart. The camera
+  recognition does that part. Arrows need the phone's compass. On iPhone, allow "Motion & orientation" when asked.
+- Nothing is uploaded. Locations are stored on the phone with the objects and are included in the backup file.
 
 ## Where your objects are saved
 Everything (names, descriptions, characteristics, teaching photos) is stored **on your phone** in the

@@ -29,9 +29,6 @@
         </div>
         <div class="tools">
           <button id="btnResume" class="pill accent" hidden>Resume camera</button>
-          <button id="btnDetect" class="round on" title="Show everyday objects" aria-label="Show everyday objects">
-            <svg viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/></svg>
-          </button>
           <button id="btnFlip" class="round" title="Switch camera" aria-label="Switch camera">
             <svg viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3v12H4z"/><path d="M9 13a3 3 0 0 1 5-2.2M15 13a3 3 0 0 1-5 2.2"/></svg>
           </button>
@@ -83,6 +80,7 @@
         </label>
         <p class="muted">Higher = fewer false matches, but your objects must look closer to the photos you taught.</p>
         <label class="row"><input id="scan" type="checkbox"> Scan the whole view for my objects</label>
+        <label class="row"><input id="everyday" type="checkbox"> Also label everyday things (person, cup, chair…)</label>
         <label class="row"><input id="speak" type="checkbox"> Read out the name when one of my objects appears</label>
         <label class="row"><input id="geo" type="checkbox"> Remember where objects are (uses GPS)</label>
         <label class="row"><input id="nearOnly" type="checkbox"> Only recognise objects saved near where I am</label>

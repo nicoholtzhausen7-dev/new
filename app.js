@@ -18,7 +18,7 @@ const store = {
 const settings = {
   threshold: store.get('threshold', 0.8),
   speak: store.get('speak', false),
-  detect: store.get('detect', true),
+  everyday: store.get('everyday', false),   // also label the built-in detector's 80 everyday things
   facing: store.get('facing', 'environment'),
   scan: store.get('scan', true),
   geo: store.get('geo', true),
@@ -551,7 +551,7 @@ async function tick() {
   const scan = settings.scan && !teach && objects.some(o => o.samples?.length);
   const linked = objects.filter(o => o.link && nearHere(o));
   if (!scan) for (const [id, t] of tracks) if (!t.link) tracks.delete(id);
-  if (!settings.detect && !scan && !linked.length) { preds = []; tracks.clear(); return; }
+  if (!settings.everyday && !scan && !linked.length) { preds = []; tracks.clear(); return; }
 
   // capture a smaller copy of this frame; remember the motion counter so results can be moved to "now"
   const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, WORK / Math.max(vw, vh));
@@ -688,7 +688,7 @@ function draw() {
   const live = !sel, list = live ? shownTracks().filter(onScreen) : [];
 
   const topMin = $('#topbar').offsetHeight + 4 + ($('#teachBar').hidden ? 0 : $('#teachBar').offsetHeight + 8);
-  if (live && settings.detect) {   // built-in detections (not already shown as one of your objects)
+  if (live && settings.everyday) {   // built-in detections (not already shown as one of your objects)
     octx.font = '600 13px system-ui,sans-serif';
     for (const p of preds) {
       if (p.score < 0.5 || list.some(t => t.o.link === p.class || iou(t.box, bboxOf(p)) > 0.5)) continue;
@@ -705,7 +705,8 @@ function draw() {
   renderTags(list, W, H, topMin);
   if (sel && !sel.busy) popLeader(H);
   setStatus(teach ? 'Teach mode' : frozen ? 'Paused' : list.length ? `${list.length} of your objects in view` :
-    settings.detect && preds.some(p => p.score >= 0.5) ? `${preds.filter(p => p.score >= 0.5).length} things detected` : 'Scanning…');
+    settings.everyday && preds.some(p => p.score >= 0.5) ? `${preds.filter(p => p.score >= 0.5).length} things detected` :
+    objects.length ? 'Looking for your objects…' : 'Tap an object to add it');
 }
 function brackets(r, col) {
   const L = Math.min(18, r.w / 3, r.h / 3);
@@ -867,14 +868,14 @@ function renderPop() {
       `<div class="pb">${o.desc ? `<p>${esc(o.desc)}</p>` : '<p class="muted">No description yet — tap Edit to add one.</p>'}
         ${o.part || o.chars?.length ? `<h4>Details</h4><ul class="kv">${o.part ? charHtml('Part / model: ' + o.part) : ''}${(o.chars || []).map(charHtml).join('')}</ul>` : ''}
         ${o.loc ? `<p class="muted loc">${PIN}${esc(locText(o))}</p>` : ''}
-        ${sel.coco && !m.viaLink ? `<p class="muted">Built-in detector also sees: ${esc(sel.coco.class)}</p>` : ''}</div>
+        ${settings.everyday && sel.coco && !m.viaLink ? `<p class="muted">Built-in detector also sees: ${esc(sel.coco.class)}</p>` : ''}</div>
       <div class="acts"><button class="pill accent" data-p="edit">Edit</button>
         ${added || '<button class="pill" data-p="add">Add this photo</button>'}
         <button class="pill" data-p="notit">Not ${esc(o.name)}?</button></div>`;
   } else {
-    const title = sel.coco ? cap(sel.coco.class) : 'Unknown object';
-    p.innerHTML = head(sel.sample.thumb, esc(title),
-        sel.coco ? `Built-in detection · ${pct(sel.coco.score)} · not in your library` : 'Not in your library yet') +
+    const coco = settings.everyday && sel.coco;
+    p.innerHTML = head(sel.sample.thumb, coco ? esc(cap(coco.class)) : 'Not one of your objects',
+        coco ? `Built-in detection · ${pct(coco.score)} · not in your library` : 'Not in your library yet') +
       `<div class="pb">${sel.near ? `<p>Could it be <b>${esc(sel.near.o.name)}</b>? (${pct(sel.near.score)})</p>` :
         '<p class="muted">Save it to add a description and characteristics. The camera will learn to recognise it.</p>'}</div>
       <div class="acts">${sel.near && !sel.added ? `<button class="pill accent" data-p="yes">Yes, it’s ${esc(sel.near.o.name)}</button>` : ''}
@@ -902,7 +903,7 @@ function popLeader(H) {
 $('#pop').onclick = async e => {
   const a = e.target.closest('[data-p]')?.dataset.p; if (!a || !sel || sel.busy) return;
   const s = sel, o = s.match && objects.find(x => x.id === s.match.o.id);
-  const newPreset = () => ({ name: s.coco ? cap(s.coco.class) : '', samples: s.added ? [] : [s.sample] });
+  const newPreset = () => ({ name: settings.everyday && s.coco ? cap(s.coco.class) : '', samples: s.added ? [] : [s.sample] });
   if (a === 'close') frozen ? unfreeze() : clearSel();
   else if (a === 'edit') openEditor(o, {}, 'cam');
   else if (a === 'add') { await addSample(o, s.sample); s.added = true; renderPop(); }
@@ -980,12 +981,6 @@ $('#sheet').onclick = e => {
   if (a && sheetActs[a]) { const fn = sheetActs[a]; if (a[0] !== 'o') closeSheet(); fn(); }
 };
 
-$('#btnDetect').onclick = () => {
-  saveSetting('detect', !settings.detect);
-  $('#btnDetect').classList.toggle('on', settings.detect);
-  toast(settings.detect ? 'Showing everyday objects' : 'Only showing your objects');
-};
-
 /* ---------- library ---------- */
 $('#search').oninput = renderList;
 $('#sort').value = store.get('sort', 'recent');
@@ -1014,11 +1009,12 @@ $('#speak').checked = settings.speak;
 $('#speak').onchange = e => saveSetting('speak', e.target.checked);
 $('#scan').checked = settings.scan;
 $('#scan').onchange = e => saveSetting('scan', e.target.checked);
+$('#everyday').checked = settings.everyday;
+$('#everyday').onchange = e => saveSetting('everyday', e.target.checked);
 $('#geo').checked = settings.geo;
 $('#geo').onchange = e => { saveSetting('geo', e.target.checked); e.target.checked ? startGeo() : (stopGeo(), stopFind(), updateGeoChip()); };
 $('#nearOnly').checked = settings.nearOnly;
 $('#nearOnly').onchange = e => saveSetting('nearOnly', e.target.checked);
-$('#btnDetect').classList.toggle('on', settings.detect);
 
 $('#btnExport').onclick = () => {
   const data = { app: 'object-lens', version: 1, exported: new Date().toISOString(),
@@ -1052,7 +1048,7 @@ function openEditor(o, preset = {}, from = view === 'cam' ? 'cam' : 'lib') {
   isNew = !o; returnTo = from;
   draft = o ? structuredClone(o) : { id: uid(), name: '', desc: '', chars: [], samples: [], link: '', created: Date.now(), ...preset };
   renderEditor(); go('edit');
-  if (isNew && !draft.name) setTimeout(() => $('#fName').focus(), 50);
+  if (isNew && !draft.name) setTimeout(() => { if (!document.activeElement?.matches('input,textarea,select')) $('#fName').focus(); }, 50);
 }
 const linkSel = $('#fLink');
 linkSel.innerHTML += COCO.map(c => `<option value="${c}">${c}</option>`).join('');

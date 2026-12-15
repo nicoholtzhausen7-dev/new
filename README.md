@@ -7,7 +7,9 @@ An AI camera for your phone that runs in the browser.
   and closes when it leaves the screen. Tap the round button to pause the picture if you'd rather hold it still.
 - **Scans the whole view** for your saved objects, not just the middle. Each one it finds gets a floating label
   with a line pointing at it. Tap a label for the full details.
-- **Identifies everyday objects** (80 kinds: cup, phone, laptop, chair, dog…) with live boxes.
+- **Only your objects are labelled.** The camera names only the things you added. Anything else you tap shows as
+  "Not one of your objects", with a button to save it. To also label everyday things (80 kinds: person, cup,
+  chair, dog…), turn on **Library → Settings → Also label everyday things**.
 - **Add your own objects** with a name, a description, and a **list of characteristics** you can add to, edit, and remove.
   Write a characteristic as `Label: value` (e.g. `Colour: blue`) and it shows as a neat two-column row.
 - **Teach it to recognise your objects:** tap “Take photos with camera”, then tap your object on screen 5–10 times

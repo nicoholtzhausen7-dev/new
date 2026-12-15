@@ -2,8 +2,9 @@
 
 An AI camera for your phone that runs in the browser.
 
-- **Tap any object to select it.** The picture pauses, the object is **outlined** (precise cut-out, not just a box),
-  and a **popup points at it** showing everything you saved: name, description and characteristics.
+- **Tap any object to select it.** It is **outlined** (precise cut-out, not just a box) and a **popup points at it**
+  showing everything you saved: name, description and characteristics. The popup follows the object as you move
+  and closes when it leaves the screen. Tap the round button to pause the picture if you'd rather hold it still.
 - **Scans the whole view** for your saved objects, not just the middle. Each one it finds gets a floating label
   with a line pointing at it. Tap a label for the full details.
 - **Identifies everyday objects** (80 kinds: cup, phone, laptop, chair, dog…) with live boxes.
@@ -30,6 +31,9 @@ Then use the browser's "Add to Home Screen" to get it like an app.
 To try it on a computer: `python3 -m http.server 8000` and open http://localhost:8000.
 
 ## How it works
+- **Smooth camera:** all the AI runs in a background worker (`worker.js` + `engine.js`), so the camera view and
+  labels never wait for it. Every frame, the app measures how the picture moved and slides the labels with it.
+  Labels are re-checked several times a second and removed as soon as their object is gone.
 - **Built-in detection:** TensorFlow.js + COCO-SSD.
 - **Outlines:** MediaPipe Interactive Segmenter (“Magic Touch”) cuts out the object under your finger.
 - **Your objects:** MobileNet turns each photo into a "fingerprint". The selected object, plus detector boxes and a

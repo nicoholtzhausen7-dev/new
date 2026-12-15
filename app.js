@@ -65,7 +65,7 @@ function go(v) {
   view = v;
   document.querySelectorAll('.view').forEach(e => e.classList.toggle('active', e.id === v));
   if (v === 'lib') renderList();
-  if (v === 'cam') { identify(); renderPop(); loop(); }
+  if (v === 'cam') { tracks.clear(); resetMotion(); if (sel?.live) clearSel(); else { identify(); renderPop(); } loop(); }
   else $('#pop').hidden = true;
 }
 document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
@@ -95,7 +95,7 @@ async function startCamera() {
     setStatus(e.name === 'NotAllowedError' ? 'Camera permission denied' : 'Camera error: ' + e.message);
   }
 }
-$('#btnFlip').onclick = () => { unfreeze(); tracks.clear(); results.clear(); saveSetting('facing', isMirror() ? 'environment' : 'user'); startCamera(); };
+$('#btnFlip').onclick = () => { unfreeze(); tracks.clear(); resetMotion(); saveSetting('facing', isMirror() ? 'environment' : 'user'); startCamera(); };
 const setStatus = s => { const el = $('#status'); if (el.textContent !== s) el.textContent = s; };
 
 // Everything is computed in video-pixel space; these map to/from the screen (object-fit: cover, mirrored selfie view).
@@ -130,7 +130,7 @@ function snapFrame() {
 }
 
 /* ---------- models ---------- */
-let coco, net;
+let engine = null;   // the AI engine: in a background worker, or on the page as a fallback
 // Model files are hosted with the app (models/) so they load fast and reliably.
 const MODEL_FILES = [["models/mobilenet/group1-shard1of4.bin", 4194304], ["models/mobilenet/group1-shard2of4.bin", 4194304], ["models/mobilenet/group1-shard3of4.bin", 4194304], ["models/mobilenet/group1-shard4of4.bin", 1373484], ["models/mobilenet/model.json", 86414], ["models/coco/group1-shard1of5", 4194304], ["models/coco/group1-shard2of5", 4194304], ["models/coco/group1-shard3of5", 4194304], ["models/coco/group1-shard4of5", 4194304], ["models/coco/group1-shard5of5", 1257312], ["models/coco/model.json", 527315]];
 const mb = n => (n / 1048576).toFixed(1);
@@ -143,6 +143,36 @@ async function prefetch(onBytes) {
     for (;;) { const { done, value } = await rd.read(); if (done) break; onBytes(value.length); }
   }));
 }
+const TFJS = ['https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js',
+  'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js',
+  'https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js'];
+async function startWorkerEngine() {
+  const w = new Worker('worker.js'), pend = new Map();
+  let seq = 0;
+  const fail = err => { for (const p of pend.values()) p.rej(err); pend.clear(); };
+  w.onmessage = e => { const p = pend.get(e.data.id); if (!p) return; pend.delete(e.data.id); e.data.ok ? p.res(e.data.result) : p.rej(new Error(e.data.error)); };
+  w.onerror = e => { e.preventDefault?.(); fail(new Error(e.message || 'AI worker failed')); };
+  const call = (type, args, transfer = []) => new Promise((res, rej) => { const id = ++seq; pend.set(id, { res, rej }); w.postMessage({ id, type, args }, transfer); });
+  try {
+    const backend = await Promise.race([call('load', { base: location.href }), sleep(90000).then(() => { throw new Error('timed out'); })]);
+    if (!/webgl|webgpu/.test(backend)) throw new Error('no GPU in the worker (' + backend + ')');
+    await call('warmUp', {});
+    return { mode: 'worker', call, backend };
+  } catch (e) { w.terminate(); throw e; }
+}
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.append(s); });
+}
+async function startPageEngine() {
+  for (const s of [...TFJS, 'engine.js']) await loadScript(s);
+  await OLEngine.load({ base: location.href });
+  await OLEngine.warmUp({});
+  return { mode: 'page', call: (type, args) => OLEngine[type](args), backend: tf.getBackend() };
+}
+// hand an image to the engine (a worker needs its own copy as an ImageBitmap)
+const engineSrc = async src => engine.mode === 'worker' ? createImageBitmap(src) : src;
+const engineCall = (type, args) => engine.call(type, args, args.src instanceof ImageBitmap ? [args.src] : []);
+
 async function loadModels() {
   const msg = $('#loadMsg'), total = MODEL_FILES.reduce((a, f) => a + f[1], 0);
   let got = 0, last = Date.now();
@@ -155,10 +185,9 @@ async function loadModels() {
       msg.textContent = `Downloading AI models… ${Math.min(99, Math.round(got / total * 100))}% (${mb(got)} of ${mb(total)} MB)`;
     });
     msg.textContent = 'Starting AI…';
-    [net, coco] = await Promise.all([
-      mobilenet.load({ version: 2, alpha: 1.0, modelUrl: 'models/mobilenet/model.json' }),
-      cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: 'models/coco/model.json' }),
-    ]);
+    try { engine = await startWorkerEngine(); }
+    catch (e) { console.warn('Background AI unavailable, running on the page:', e); engine = await startPageEngine(); }
+    stats.engine = engine.mode + '/' + engine.backend;
   } catch (e) {
     console.error(e);
     msg.textContent = 'Could not load the AI models: ' + (e.message || e) + '. Check your connection and tap Retry.';
@@ -174,7 +203,7 @@ function loadSegmenter() {
   return segLoading ||= (async () => {
     const { FilesetResolver, InteractiveSegmenterLegacy } = await import(MP + '/vision_bundle.mjs');
     const files = await FilesetResolver.forVisionTasks(MP + '/wasm');
-    for (const delegate of ['GPU', 'CPU']) {
+    for (const delegate of ['CPU', 'GPU']) {   // CPU: keeps the GPU free for the live camera AI
       try {
         return segmenter = await InteractiveSegmenterLegacy.createFromOptions(files, {
           baseOptions: { modelAssetPath: 'models/magic_touch.tflite', delegate },
@@ -187,23 +216,6 @@ function loadSegmenter() {
 }
 
 /* ---------- recognition ---------- */
-// Embed several regions of an image in one batch. Regions are squared, like the teaching photos.
-async function embedRegions(src, regions) {
-  if (!regions.length) return [];
-  const W = src.videoWidth || src.width, H = src.videoHeight || src.height;
-  const t = tf.tidy(() => {
-    const img = tf.browser.fromPixels(src).toFloat().expandDims(0);
-    const boxes = tf.tensor2d(regions.map(r => {
-      const s = Math.max(r.w, r.h), cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-      return [(cy - s / 2) / H, (cx - s / 2) / W, (cy + s / 2) / H, (cx + s / 2) / W];
-    }));
-    const crops = tf.image.cropAndResize(img, boxes, tf.zeros([regions.length], 'int32'), [224, 224]);
-    const e = net.infer(crops, true);
-    return e.div(e.norm('euclidean', 1, true));      // L2-normalised rows
-  });
-  const d = await t.data(), D = t.shape[1]; t.dispose();
-  return regions.map((_, i) => d.slice(i * D, (i + 1) * D));
-}
 function thumbOf(src, r) {
   const t = document.createElement('canvas'); t.width = t.height = 160;
   const c = t.getContext('2d'), s = Math.max(r.w, r.h), cx = r.x + r.w / 2, cy = r.y + r.h / 2;
@@ -213,7 +225,7 @@ function thumbOf(src, r) {
 }
 // A teaching photo: a tight and a loose crop, so it matches close-ups and wider views.
 async function makeSample(src, r) {
-  const [emb, emb2] = await embedRegions(src, [pad(r, 0.1), pad(r, 0.45)]);
+  const [emb, emb2] = await engineCall('embed', { src: await engineSrc(src), regions: [pad(r, 0.1), pad(r, 0.45)] });
   return { id: uid(), emb, emb2, thumb: thumbOf(src, pad(r, 0.1)) };
 }
 function cosine(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
@@ -298,8 +310,67 @@ function outlineCanvas(comp, w, h) {
   return c;
 }
 
-/* ---------- live scanning of the whole view ---------- */
-let preds = [], results = new Map(), tracks = new Map(), grid = [], gridKey = '', gi = 0, tickMs = 100;
+/* ---------- live tracking ----------
+ * Two loops run side by side:
+ *  - the render loop (every screen frame): measures how the picture moved since the last frame and moves
+ *    the labels with it, then redraws. This keeps labels glued to objects while you move the phone.
+ *  - the AI loop (as fast as the phone allows): detects objects, re-checks every label still points at its
+ *    object (dropping it quickly if not), and searches a few squares of the view for objects not yet found.
+ */
+const BATCH = 6;                     // regions recognised per AI pass (must match engine.js)
+const WORK = 640;                    // AI works on a copy of the frame this big (long side)
+let preds = [], tracks = new Map(), grid = [], gridKey = '', gi = 0, tickMs = 0;
+const stats = window.olStats = { fps: 0, tickMs: 0 };
+
+// --- camera motion (global shift of the picture between frames) ---
+const mo = document.createElement('canvas'), mctx = mo.getContext('2d', { willReadFrequently: true });
+const MS = 96, MR = 10;              // tiny frame long side, search radius (in tiny pixels)
+// Each frame is compared with a reference frame (not just the previous one), so slow, steady
+// movement adds up instead of being lost below one pixel per frame.
+let keyG = null, lastG = null, lastD = [0, 0], motion = { x: 0, y: 0 };
+function resetMotion() { keyG = lastG = null; lastD = [0, 0]; }
+function estimateMotion() {
+  const vw = video.videoWidth, vh = video.videoHeight, q = MS / Math.max(vw, vh);
+  const MW = Math.round(vw * q), mh = Math.round(vh * q);
+  if (mo.width !== MW || mo.height !== mh) { mo.width = MW; mo.height = mh; resetMotion(); }
+  mctx.drawImage(video, 0, 0, MW, mh);
+  const d = mctx.getImageData(0, 0, MW, mh).data, g = new Uint8Array(MW * mh);
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+  if (!keyG || keyG.length !== g.length) { keyG = lastG = g; lastD = [0, 0]; return null; }
+  let same = true;
+  for (let i = 0; i < g.length; i += 7) if (g[i] !== lastG[i]) { same = false; break; }
+  if (same) return null;                             // no new camera frame yet
+  lastG = g;
+  const N = 2 * MR + 1, sad = new Float64Array(N * N);
+  let best = Infinity, bx = 0, by = 0;
+  for (let sy = -MR; sy <= MR; sy++) for (let sx = -MR; sx <= MR; sx++) {
+    let s = 0;
+    for (let y = MR; y < mh - MR; y += 2) {
+      const r = y * MW, pr = (y - sy) * MW - sx;
+      for (let x = MR; x < MW - MR; x += 2) { const v = g[r + x] - keyG[pr + x]; s += v < 0 ? -v : v; }
+    }
+    sad[(sy + MR) * N + sx + MR] = s;
+    if (s < best) { best = s; bx = sx; by = sy; }
+  }
+  const sx = vw / MW, sy = vh / mh;
+  if (Math.abs(bx) === MR || Math.abs(by) === MR) {  // moved further than we can measure: start over
+    keyG = g; lastD = [0, 0]; return [0, 0, true];
+  }
+  const at = (x, y) => sad[(y + MR) * N + x + MR];
+  const sub = (a, b, c) => { const den = a - 2 * b + c; return den > 0 ? clamp((a - c) / (2 * den), -0.5, 0.5) : 0; };
+  const D = [bx + sub(at(bx - 1, by), best, at(bx + 1, by)), by + sub(at(bx, by - 1), best, at(bx, by + 1))];
+  const out = [(D[0] - lastD[0]) * sx, (D[1] - lastD[1]) * sy, false];
+  lastD = D;
+  if (Math.abs(bx) >= 3 || Math.abs(by) >= 3) { keyG = g; lastD = [0, 0]; }   // re-anchor before we run out of range
+  return out;
+}
+function shiftAll(dx, dy) {
+  motion.x += dx; motion.y += dy;
+  for (const t of tracks.values()) { t.box.x += dx; t.box.y += dy; }
+  for (const p of preds) { p.bbox[0] += dx; p.bbox[1] += dy; }
+}
+
+// --- the search grid over the visible part of the view ---
 function buildGrid(v) {
   const m = Math.min(v.w, v.h), out = [];
   const steps = (start, len, side, step) => {
@@ -312,71 +383,137 @@ function buildGrid(v) {
     const side = m * f, step = m * st;
     for (const y of steps(v.y, v.h, side, step)) for (const x of steps(v.x, v.w, side, step)) out.push({ x, y, w: side, h: side, grid: true });
   }
-  return out;
+  // visit squares in a scattered order so the whole view gets covered quickly
+  return out.map((r, i) => [((i * 7919) % 101), r]).sort((a, b) => a[0] - b[0]).map(a => a[1]);
 }
+
+const work = document.createElement('canvas'), wctx = work.getContext('2d');
 async function tick() {
   const t0 = performance.now();
   const scan = settings.scan && !teach && objects.some(o => o.samples?.length);
-  preds = (settings.detect || scan || objects.some(o => o.link)) ? await coco.detect(video, 15, 0.35) : [];
+  const linked = objects.filter(o => o.link);
+  if (!scan) for (const [id, t] of tracks) if (!t.link) tracks.delete(id);
+  if (!settings.detect && !scan && !linked.length) { preds = []; tracks.clear(); return; }
+
+  // capture a smaller copy of this frame; remember the motion counter so results can be moved to "now"
+  const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, WORK / Math.max(vw, vh));
+  const ww = Math.round(vw * k), wh = Math.round(vh * k);
+  if (work.width !== ww || work.height !== wh) { work.width = ww; work.height = wh; }
+  wctx.drawImage(video, 0, 0, ww, wh);
+  const m0x = motion.x, m0y = motion.y;
+  const snap = new Map([...tracks.values()].filter(t => !t.link).map(t => [t.id, t]));
+  const sc = r => ({ x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k });
+  let verify = [], gridRegs = [];
   if (scan) {
     const v = visibleRect(), key = [v.x, v.y, v.w, v.h].map(Math.round).join();
-    if (key !== gridKey) { gridKey = key; grid = buildGrid(v); gi = 0; results.clear(); }
-    // regions to check this frame: detector boxes first, then the next few grid squares (round-robin)
-    const regs = preds.filter(p => p.score >= 0.4).slice(0, 3).map((p, i) => ({ key: 'c' + i, ...bboxOf(p) }));
-    const n = Math.min(grid.length, (tickMs > 300 ? 4 : 8) - regs.length);
-    for (let k = 0; k < n; k++) { const i = (gi + k) % grid.length; regs.push({ key: 'g' + i, ...grid[i] }); }
-    gi = (gi + n) % Math.max(1, grid.length);
-    const embs = await embedRegions(video, regs), now = performance.now();
-    regs.forEach((r, i) => {
-      const d = decide(scoreAll(embs[i], r.grid), r.grid ? 0.02 : 0), prev = results.get(r.key);
-      results.set(r.key, { r, d, t: now, streak: d ? (prev?.d?.o.id === d.o.id ? prev.streak + 1 : 1) : 0 });
-    });
-    for (const [k, v] of results) if (now - v.t > (k[0] === 'c' ? 700 : 2500)) results.delete(k);
-  } else results.clear();
-  updateTracks();
-  tickMs = performance.now() - t0;
-}
-function updateTracks() {
-  const now = performance.now(), hits = new Map();
-  const add = (o, h) => { if (!hits.has(o.id)) hits.set(o.id, []); hits.get(o.id).push(h); };
-  for (const v of results.values()) if (v.d) add(v.d.o, { r: v.r, score: v.d.score, streak: v.streak });
-  for (const p of preds) {
-    const o = p.score >= 0.5 && objects.find(o => o.link === p.class);
-    if (o) add(o, { r: bboxOf(p), score: p.score, streak: 9, link: true });
+    if (key !== gridKey) { gridKey = key; grid = buildGrid(v); gi = 0; }
+    // 1) re-check each label where it is now, 2) detector boxes (added by the engine), 3) grid squares
+    verify = [...snap.values()].slice(0, 3).map(t => ({ ...sc(t.box), id: t.id, grid: !!t.wide }));
+    for (let i = 0; i < BATCH && grid.length; i++) { const j = (gi + i) % grid.length; gridRegs.push({ ...sc(grid[j]), grid: true, gi: j }); }
   }
-  for (const [id, hs] of hits) {
-    hs.sort((a, b) => b.score - a.score);
-    let box = hs.find(h => !h.r.grid)?.r;   // prefer a tight detector box
-    if (!box) {   // otherwise average the grid squares that matched, weighted by how well
-      let sw = 0, x = 0, y = 0, x2 = 0, y2 = 0;
-      for (const { r, score } of hs) { const w = score - settings.threshold + 0.01; sw += w; x += r.x * w; y += r.y * w; x2 += (r.x + r.w) * w; y2 += (r.y + r.h) * w; }
-      box = { x: x / sw, y: y / sw, w: (x2 - x) / sw, h: (y2 - y) / sw };
+  const res = await engineCall('tick', { src: await engineSrc(work), verify, grid: gridRegs, embed: scan });
+  stats.detectMs = res.detectMs; stats.embedMs = res.embedMs;
+  const dx = motion.x - m0x, dy = motion.y - m0y;   // how far the picture moved while the AI was thinking
+  const t1 = performance.now();
+  preds = res.raw.map(p => ({ ...p, bbox: [p.bbox[0] / k + dx, p.bbox[1] / k + dy, p.bbox[2] / k, p.bbox[3] / k] }));
+
+  // objects you linked to a built-in type follow the detector directly
+  for (const o of linked) {
+    const p = preds.filter(p => p.class === o.link && p.score >= 0.5).sort((a, b) => b.score - a.score)[0];
+    const t = tracks.get(o.id);
+    if (p) {
+      const box = bboxOf(p);
+      if (t) Object.assign(t, { box: t.link ? lerpBox(t.box, box, 0.6) : box, score: p.score, misses: 0, last: t1, link: true, confirmed: true, stale: false });
+      else { const nt = { id: o.id, box, score: p.score, misses: 0, hits: 2, last: t1, link: true, confirmed: true }; tracks.set(o.id, nt); announce(nt); }
+    } else if (t?.link) tracks.delete(o.id);
+  }
+  if (!scan) return void (tickMs = stats.tickMs = Math.round(performance.now() - t0));
+
+  const usedGrid = res.regs.filter(r => r.gi != null && !r.pad);
+  if (usedGrid.length) gi = (usedGrid[usedGrid.length - 1].gi + 1) % grid.length;
+  const verified = new Set(), found = new Map();
+  res.regs.forEach((rr, i) => {
+    if (rr.pad) return;
+    const r = { x: rr.x / k, y: rr.y / k, w: rr.w / k, h: rr.h / k, grid: !!rr.grid };
+    const scores = scoreAll(res.embs[i], r.grid);
+    if (rr.id) {                       // re-check of an existing label
+      const t = tracks.get(rr.id); if (!t || t !== snap.get(rr.id)) return;
+      const mine = scores.find(s => s.o.id === t.id)?.score ?? 0;
+      if (mine >= settings.threshold - 0.04 && scores[0].score - mine < 0.02) {
+        verified.add(t.id); t.misses = 0; t.score = mine; t.last = t1; t.stale = false;
+        if (++t.hits >= 2 && !t.confirmed) { t.confirmed = true; announce(t); }
+      } else t.misses++;
+      return;
     }
-    const ok = hs.length >= 2 || hs.some(h => h.streak >= 2), t = tracks.get(id);
-    if (t) { t.box = lerpBox(t.box, box, 0.5); t.score = hs[0].score; t.last = now; t.link = !!hs[0].link; if (ok && !t.confirmed) announce(t); t.confirmed ||= ok; }
-    else { const nt = { id, box, score: hs[0].score, last: now, link: !!hs[0].link, confirmed: ok }; tracks.set(id, nt); if (ok) announce(nt); }
+    const d = decide(scores, r.grid ? 0.02 : 0);
+    if (d && !(found.get(d.o.id)?.score >= d.score)) found.set(d.o.id, { score: d.score, box: { x: r.x + dx, y: r.y + dy, w: r.w, h: r.h }, grid: r.grid });
+  });
+  for (const [id, f] of found) {
+    const t = tracks.get(id);
+    if (!t) { tracks.set(id, { id, box: f.box, score: f.score, hits: 1, misses: 0, last: t1, wide: f.grid, confirmed: false }); continue; }
+    if (t.link) continue;
+    if (!verified.has(id)) {           // lost where it was, but seen somewhere else: move there
+      Object.assign(t, { box: f.box, score: f.score, misses: 0, last: t1, wide: f.grid, stale: false });
+      if (++t.hits >= 2 && !t.confirmed) { t.confirmed = true; announce(t); }
+    } else if (!f.grid && iou(t.box, f.box) > 0.25) {   // a tighter detector box for the same thing
+      t.box = lerpBox(t.box, f.box, 0.6); t.wide = false;
+    }
   }
-  for (const [id, t] of tracks) if (now - t.last > 1200 || !objects.some(o => o.id === id)) tracks.delete(id);
+  const vis = visibleRect();
+  for (const [id, t] of tracks) {
+    const off = t.box.x > vis.x + vis.w || t.box.x + t.box.w < vis.x || t.box.y > vis.y + vis.h || t.box.y + t.box.h < vis.y;
+    if (!t.link && (t.misses >= 2 || (!t.confirmed && t.misses >= 1) || off || t1 - t.last > 2000)) tracks.delete(id);
+  }
+  tickMs = stats.tickMs = Math.round(performance.now() - t0);
 }
 function announce(t) {
   const o = objects.find(o => o.id === t.id);
   if (o && settings.speak && 'speechSynthesis' in window) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(o.name)); }
 }
-const shownTracks = () => [...tracks.values()].filter(t => t.confirmed).map(t => ({ ...t, o: objects.find(o => o.id === t.id) })).filter(t => t.o);
+const shownTracks = () => [...tracks.values()].filter(t => t.confirmed && !t.stale).map(t => ({ ...t, o: objects.find(o => o.id === t.id) })).filter(t => t.o);
 
-/* ---------- main loop ---------- */
-let running = false;
-async function loop() {
-  if (running) return;
-  running = true;
-  while (view === 'cam' && document.visibilityState === 'visible') {
-    if (coco && net && !frozen && video.readyState >= 2 && video.videoWidth) {
-      try { await tick(); } catch (e) { console.error(e); }
+/* ---------- main loops ---------- */
+let rendering = false, inferring = false, frames = 0, fpsT = performance.now();
+function loop() { renderLoop(); inferLoop(); }
+function renderLoop() {
+  if (rendering) return;
+  rendering = true;
+  const step = () => {
+    if (view !== 'cam' || document.visibilityState !== 'visible') { rendering = false; return; }
+    if (!frozen && video.readyState >= 2 && video.videoWidth) {
+      try {
+        const m = estimateMotion();
+        if (m) {
+          shiftAll(m[0], m[1]);
+          if (m[2]) {                    // moved too fast to follow: hide labels until re-checked
+            for (const t of tracks.values()) if (!t.link) t.stale = true;
+            if (sel?.live && !sel.busy) clearSel();
+          }
+        }
+        if (sel?.live && !sel.busy) {    // close the popup once its object has left the screen
+          const [x, y] = selPt(sel), v = visibleRect(), mx = v.w * 0.04, my = v.h * 0.04;
+          if (x < v.x - mx || x > v.x + v.w + mx || y < v.y - my || y > v.y + v.h + my) clearSel();
+        }
+      } catch (e) { console.error(e); }
     }
     draw();
-    await new Promise(r => requestAnimationFrame(r));
+    frames++;
+    const now = performance.now();
+    if (now - fpsT > 1000) { stats.fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now; }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+async function inferLoop() {
+  if (inferring) return;
+  inferring = true;
+  while (view === 'cam' && document.visibilityState === 'visible') {
+    if (engine && !frozen && video.readyState >= 2 && video.videoWidth) {
+      try { await tick(); } catch (e) { console.error(e); }
+    }
+    await new Promise(r => requestAnimationFrame(r));   // always let a frame be drawn between AI passes
   }
-  running = false;
+  inferring = false;
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loop(); });
 
@@ -388,7 +525,8 @@ function draw() {
   octx.setTransform(dpr, 0, 0, dpr, 0, 0);
   octx.clearRect(0, 0, W, H);
   if (!video.videoWidth) return renderTags([]);
-  const live = !sel, list = live ? shownTracks() : [];
+  const vis = visibleRect(), onScreen = t => t.box.x < vis.x + vis.w && t.box.x + t.box.w > vis.x && t.box.y < vis.y + vis.h && t.box.y + t.box.h > vis.y;
+  const live = !sel, list = live ? shownTracks().filter(onScreen) : [];
 
   const topMin = $('#topbar').offsetHeight + 4 + ($('#teachBar').hidden ? 0 : $('#teachBar').offsetHeight + 8);
   if (live && settings.detect) {   // built-in detections (not already shown as one of your objects)
@@ -426,20 +564,27 @@ function leader(ax, ay, ex, ey) {
   octx.fillStyle = ACC; octx.beginPath(); octx.arc(ax, ay, 5, 0, 7); octx.fill();
 }
 function drawSelection(s, W, H, dpr, now) {
-  if (s.outline) {
-    const f = fit(), m = isMirror();
-    octx.save();
-    octx.setTransform(dpr * (m ? -f.s : f.s), 0, 0, dpr * f.s, dpr * (m ? f.cw - f.ox : f.ox), dpr * f.oy);
-    octx.imageSmoothingEnabled = true;
-    octx.drawImage(s.outline, 0, 0, f.vw, f.vh);
+  const [dx, dy] = selOff(s);
+  // the outline is a still shape: once the phone has moved away from where you tapped, fade it out
+  // (the dot and popup keep following the object)
+  const size = s.region ? Math.max(s.region.w, s.region.h) : 1;
+  const alpha = clamp(1 - (Math.hypot(dx, dy) / size - 0.12) / 0.2, 0, 1);
+  if (alpha > 0) {
+    octx.save(); octx.globalAlpha = alpha;
+    if (s.outline) {
+      const f = fit(), m = isMirror();
+      octx.setTransform(dpr * (m ? -f.s : f.s), 0, 0, dpr * f.s, dpr * (m ? f.cw - f.ox - dx * f.s : f.ox + dx * f.s), dpr * (f.oy + dy * f.s));
+      octx.imageSmoothingEnabled = true;
+      octx.drawImage(s.outline, 0, 0, f.vw, f.vh);
+    } else if (s.region) {
+      const r = rectToScreen({ ...s.region, x: s.region.x + dx, y: s.region.y + dy });
+      octx.fillStyle = 'rgba(0,0,0,.49)'; octx.beginPath(); octx.rect(0, 0, W, H); octx.roundRect(r.x, r.y, r.w, r.h, 16); octx.fill('evenodd');
+      octx.strokeStyle = ACC; octx.lineWidth = 3; octx.beginPath(); octx.roundRect(r.x, r.y, r.w, r.h, 16); octx.stroke();
+    }
     octx.restore();
-  } else if (s.region) {
-    const r = rectToScreen(s.region);
-    octx.fillStyle = 'rgba(0,0,0,.49)'; octx.beginPath(); octx.rect(0, 0, W, H); octx.roundRect(r.x, r.y, r.w, r.h, 16); octx.fill('evenodd');
-    octx.strokeStyle = ACC; octx.lineWidth = 3; octx.beginPath(); octx.roundRect(r.x, r.y, r.w, r.h, 16); octx.stroke();
   }
   if (s.busy) {   // pulsing ring while it works
-    const [x, y] = toScreen(...s.pt), k = (now / 700) % 1;
+    const [x, y] = toScreen(...selPt(s)), k = (now / 700) % 1;
     octx.strokeStyle = `rgba(255,255,255,${1 - k})`; octx.lineWidth = 3;
     octx.beginPath(); octx.arc(x, y, 12 + 34 * k, 0, 7); octx.stroke();
     octx.fillStyle = ACC; octx.beginPath(); octx.arc(x, y, 6, 0, 7); octx.fill();
@@ -485,17 +630,21 @@ $('#tags').onclick = e => {
 
 /* ---------- pause & select ---------- */
 let frozen = false, sel = null, selToken = 0;
+// A live selection follows the camera's movement since the tap (a paused one doesn't need to).
+const selOff = s => s && s.live ? [motion.x - s.m0[0], motion.y - s.m0[1]] : [0, 0];
+const selPt = s => { const [dx, dy] = selOff(s); return [s.pt[0] + dx, s.pt[1] + dy]; };
+function clearSel() { selToken++; sel = null; renderPop(); chrome(); }
 function freeze() {
   if (frozen || !video.videoWidth) return;
   snapFrame(); video.pause(); frozen = true; chrome();
 }
 function unfreeze() {
   selToken++; sel = null; renderPop();
-  if (frozen) { frozen = false; video.play().catch(() => {}); }
+  if (frozen) { frozen = false; resetMotion(); video.play().catch(() => {}); }
   chrome();
 }
 function chrome() {
-  $('#camControls').hidden = frozen;
+  $('#camControls').hidden = frozen || (!!sel && !teach);
   $('#btnResume').hidden = !frozen;
   $('#hint').hidden = !!teach || !!sel;
   $('#hint').textContent = frozen ? 'Tap any object in the picture' : 'Tap any object to identify it';
@@ -513,18 +662,18 @@ overlay.addEventListener('click', ev => {
 });
 
 async function selectAt(vx, vy, hint) {
-  if (!net) return toast('The AI is still loading');
-  const track = trackAt(vx, vy);
-  freeze();
+  if (!engine) return toast('The AI is still loading');
+  const track = trackAt(vx, vy), live = !frozen, m0 = [motion.x, motion.y];
+  if (live) snapFrame();             // the camera keeps running; work on a still copy of this moment
   const token = ++selToken;
-  sel = { pt: [vx, vy], busy: true }; renderPop(); chrome();
+  sel = { pt: [vx, vy], busy: true, live, m0, t: performance.now() }; renderPop(); chrome();
   const seg = await segmentAt(frame, vx, vy);
   if (token !== selToken) return;
   const coco = predAt(vx, vy);
   const region = seg?.box || hint || (coco && bboxOf(coco)) || around(vx, vy);
   const sample = await makeSample(frame, region);
   if (token !== selToken) return;
-  sel = { pt: [vx, vy], region, outline: seg?.canvas || null, coco, track: track && { id: track.id, score: track.score }, sample };
+  sel = { pt: [vx, vy], live, m0, t: sel.t, region, outline: seg?.canvas || null, coco, track: track && { id: track.id, score: track.score }, sample };
   identify(); renderPop();
 }
 // work out which of your objects the selected thing is
@@ -545,12 +694,11 @@ const charHtml = c => { const i = c.indexOf(':'); return i > 0 && i < 40 ? `<li>
 function renderPop() {
   const p = $('#pop');
   if (!sel || view !== 'cam') { p.hidden = true; return; }
-  const [ax, ay] = toScreen(...sel.pt), W = overlay.clientWidth;
-  p.className = W >= 640 ? (ax > W / 2 ? 'left' : 'right') : ay > overlay.clientHeight * 0.5 ? 'top' : 'bottom';
+  placePop(true);
   p.hidden = false;
   if (sel.busy) { p.innerHTML = '<div class="phd"><div class="spin sm"></div><div><h3>Looking…</h3><small>Outlining and identifying the object</small></div></div>'; return; }
   const head = (img, title, sub) => `<div class="phd"><img src="${img}" alt=""><div><h3>${title}</h3><small>${sub}</small></div>
-    <button class="x" data-p="close" aria-label="Close and resume camera">×</button></div>`;
+    <button class="x" data-p="close" aria-label="Close">×</button></div>`;
   const m = sel.match, o = m && objects.find(x => x.id === m.o.id);
   const added = sel.added ? '<button class="pill" disabled>Photo added ✓</button>' : '';
   if (o) {
@@ -573,9 +721,18 @@ function renderPop() {
         ${objects.length && !sel.added ? '<button class="pill" data-p="pick">Add to existing…</button>' : added}</div>`;
   }
 }
+// keep the card on the opposite side of the screen from the object (switching sides only when clearly needed)
+function placePop(force) {
+  const p = $('#pop'), [ax, ay] = toScreen(...selPt(sel)), W = overlay.clientWidth, H = overlay.clientHeight;
+  let c = p.className;
+  if (W >= 640) { if (force || !/left|right/.test(c) || (c === 'left' && ax < W * 0.4) || (c === 'right' && ax > W * 0.6)) c = ax > W / 2 ? 'left' : 'right'; }
+  else if (force || !/top|bottom/.test(c) || (c === 'top' && ay < H * 0.4) || (c === 'bottom' && ay > H * 0.6)) c = ay > H / 2 ? 'top' : 'bottom';
+  if (p.className !== c) p.className = c;
+}
 function popLeader(H) {
   const p = $('#pop'); if (p.hidden) return;
-  const pr = p.getBoundingClientRect(), sr = overlay.getBoundingClientRect(), [ax, ay] = toScreen(...sel.pt);
+  placePop();
+  const pr = p.getBoundingClientRect(), sr = overlay.getBoundingClientRect(), [ax, ay] = toScreen(...selPt(sel));
   const top = pr.top - sr.top, bottom = pr.bottom - sr.top, left = pr.left - sr.left, right = pr.right - sr.left;
   if (ay >= top && ay <= bottom && ax >= left && ax <= right) return;
   if (ax > left + 24 && ax < right - 24) leader(ax, ay, ax, ay < top ? top : bottom);
@@ -585,7 +742,7 @@ $('#pop').onclick = async e => {
   const a = e.target.closest('[data-p]')?.dataset.p; if (!a || !sel || sel.busy) return;
   const s = sel, o = s.match && objects.find(x => x.id === s.match.o.id);
   const newPreset = () => ({ name: s.coco ? cap(s.coco.class) : '', samples: s.added ? [] : [s.sample] });
-  if (a === 'close') unfreeze();
+  if (a === 'close') frozen ? unfreeze() : clearSel();
   else if (a === 'edit') openEditor(o, {}, 'cam');
   else if (a === 'add') { await addSample(o, s.sample); s.added = true; renderPop(); }
   else if (a === 'yes') { await addSample(s.near.o, s.sample); s.added = true; identify(); renderPop(); }
@@ -633,16 +790,17 @@ function endTeach() {
 }
 async function teachTap(vx, vy) {
   if (teachBusy) return;
-  if (!net) return toast('The AI is still loading');
+  if (!engine) return toast('The AI is still loading');
   teachBusy = true;
   try {
     snapFrame();
-    flashSel = { pt: [vx, vy], busy: true, until: Infinity };
+    const m0 = [motion.x, motion.y];
+    flashSel = { pt: [vx, vy], busy: true, until: Infinity, live: true, m0 };
     const seg = await segmentAt(frame, vx, vy), coco = predAt(vx, vy);
     const region = seg?.box || (coco && bboxOf(coco)) || around(vx, vy);
     teach.samples.push(await makeSample(frame, region));
     $('#teachCount').textContent = teach.samples.length;
-    flashSel = { region, outline: seg?.canvas, until: performance.now() + 900 };
+    flashSel = { pt: [vx, vy], region, outline: seg?.canvas, until: performance.now() + 900, live: true, m0 };
     stage.animate?.([{ filter: 'brightness(1.6)' }, { filter: 'none' }], { duration: 200 });
   } catch (e) { console.error(e); flashSel = null; }
   finally { teachBusy = false; }
@@ -777,7 +935,10 @@ $('#btnDelete').onclick = () => openSheet(`<h3>Delete “${esc(draft.name)}”?<
   try { await navigator.storage?.persist?.(); } catch {}   // ask the browser not to auto-clear saved objects
   startCamera();
   const start = async () => {
-    try { await loadModels(); $('#loader').hidden = true; loop(); loadSegmenter(); } catch {}
+    try {
+      await loadModels();
+      $('#loader').hidden = true; loop(); setTimeout(loadSegmenter, 1500);
+    } catch {}
   };
   $('#btnRetry').onclick = start;
   $('#btnSkip').onclick = () => { $('#loader').hidden = true; setStatus('AI not loaded — library only'); };

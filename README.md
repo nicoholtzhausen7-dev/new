@@ -2,10 +2,15 @@
 
 An AI camera for your phone that runs in the browser.
 
-- **Identifies everyday objects** live (80 kinds: cup, phone, laptop, chair, dog…). Tap a box for details.
+- **Tap any object to select it.** The picture pauses, the object is **outlined** (precise cut-out, not just a box),
+  and a **popup points at it** showing everything you saved: name, description and characteristics.
+- **Scans the whole view** for your saved objects, not just the middle. Each one it finds gets a floating label
+  with a line pointing at it. Tap a label for the full details.
+- **Identifies everyday objects** (80 kinds: cup, phone, laptop, chair, dog…) with live boxes.
 - **Add your own objects** with a name, a description, and a **list of characteristics** you can add to, edit, and remove.
-- **Teach it to recognise your objects:** take 5–10 photos inside the square, and the camera then knows *that specific* object and shows its description.
-- Links your object to a built-in type (e.g. "cup") so detected cups show your name and details.
+  Write a characteristic as `Label: value` (e.g. `Colour: blue`) and it shows as a neat two-column row.
+- **Teach it to recognise your objects:** tap “Take photos with camera”, then tap your object on screen 5–10 times
+  from different angles. If the camera isn't sure, the popup asks “Could it be …?” and one tap teaches it.
 - Search your library, optionally read names aloud, and adjust recognition strictness.
 
 ## Where your objects are saved
@@ -25,7 +30,10 @@ Then use the browser's "Add to Home Screen" to get it like an app.
 To try it on a computer: `python3 -m http.server 8000` and open http://localhost:8000.
 
 ## How it works
-- Built-in detection: TensorFlow.js + COCO-SSD.
-- Your objects: MobileNet turns each photo into a "fingerprint"; the live view inside the square
-  is compared with your photos (nearest neighbour). More varied photos give better recognition.
-- Models (~25 MB) download on first launch, then the browser caches them.
+- **Built-in detection:** TensorFlow.js + COCO-SSD.
+- **Outlines:** MediaPipe Interactive Segmenter (“Magic Touch”) cuts out the object under your finger.
+- **Your objects:** MobileNet turns each photo into a "fingerprint". The selected object, plus detector boxes and a
+  grid of areas covering the whole view, are compared with your photos (nearest neighbour).
+  More varied photos give better recognition. Very similar things (e.g. two dogs of the same breed) need photos of both.
+- **Downloads:** the AI models (about 31 MB) are stored in `models/` and download on first launch. The outline engine
+  (about 21 MB) loads in the background after that. The browser caches both.

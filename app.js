@@ -20,6 +20,7 @@ const settings = {
   speak: store.get('speak', false),
   detect: store.get('detect', true),
   facing: store.get('facing', 'environment'),
+  scan: store.get('scan', true),
 };
 const saveSetting = (k, v) => { settings[k] = v; store.set(k, v); };
 
@@ -64,12 +65,19 @@ function go(v) {
   view = v;
   document.querySelectorAll('.view').forEach(e => e.classList.toggle('active', e.id === v));
   if (v === 'lib') renderList();
-  if (v === 'cam') loop();
+  if (v === 'cam') { identify(); renderPop(); loop(); }
+  else $('#pop').hidden = true;
 }
 document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
 
-/* ---------- camera ---------- */
-const video = $('#video'), overlay = $('#overlay'), octx = overlay.getContext('2d');
+/* ---------- camera & geometry ---------- */
+const ACC = '#ff6b4a';
+const stage = $('#stage'), video = $('#video'), overlay = $('#overlay'), octx = overlay.getContext('2d');
+const isMirror = () => settings.facing === 'user';
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const pct = s => Math.round(s * 100) + '%';
 let stream;
 async function startCamera() {
   if (!window.isSecureContext) { setStatus('Camera needs HTTPS (or localhost)'); return; }
@@ -82,40 +90,43 @@ async function startCamera() {
     });
     video.srcObject = stream;
     await video.play().catch(() => {});
-    video.style.transform = settings.facing === 'user' ? 'scaleX(-1)' : '';
-    overlay.style.transform = video.style.transform;
+    video.style.transform = isMirror() ? 'scaleX(-1)' : '';
   } catch (e) {
     setStatus(e.name === 'NotAllowedError' ? 'Camera permission denied' : 'Camera error: ' + e.message);
   }
 }
-$('#btnFlip').onclick = () => { saveSetting('facing', settings.facing === 'user' ? 'environment' : 'user'); startCamera(); };
-const setStatus = s => $('#status').textContent = s;
+$('#btnFlip').onclick = () => { unfreeze(); tracks.clear(); results.clear(); saveSetting('facing', isMirror() ? 'environment' : 'user'); startCamera(); };
+const setStatus = s => { const el = $('#status'); if (el.textContent !== s) el.textContent = s; };
 
-// mapping between video pixels and on-screen (object-fit: cover) pixels
+// Everything is computed in video-pixel space; these map to/from the screen (object-fit: cover, mirrored selfie view).
 function fit() {
   const cw = overlay.clientWidth, ch = overlay.clientHeight, vw = video.videoWidth, vh = video.videoHeight;
   const s = Math.max(cw / vw, ch / vh);
   return { s, ox: (cw - vw * s) / 2, oy: (ch - vh * s) / 2, cw, ch, vw, vh };
 }
-// region of the video inside the on-screen square reticle
-function reticleRegion() {
-  const f = fit(), st = overlay.getBoundingClientRect(), r = $('#reticle').getBoundingClientRect();
-  let x = r.left - st.left;
-  if (settings.facing === 'user') x = f.cw - x - r.width;   // mirrored preview
-  return { x: (x - f.ox) / f.s, y: (r.top - st.top - f.oy) / f.s, w: r.width / f.s, h: r.height / f.s };
+function toScreen(x, y) { const f = fit(), sx = x * f.s + f.ox; return [isMirror() ? f.cw - sx : sx, y * f.s + f.oy]; }
+function rectToScreen(r) { const [a, b] = toScreen(r.x, r.y), [c, d] = toScreen(r.x + r.w, r.y + r.h); return { x: Math.min(a, c), y: b, w: Math.abs(c - a), h: d - b }; }
+function fromScreen(sx, sy) { const f = fit(); if (isMirror()) sx = f.cw - sx; return [(sx - f.ox) / f.s, (sy - f.oy) / f.s]; }
+function visibleRect() {
+  const f = fit(), x = Math.max(0, -f.ox / f.s), y = Math.max(0, -f.oy / f.s);
+  return { x, y, w: Math.min(f.vw - x, f.cw / f.s), h: Math.min(f.vh - y, f.ch / f.s) };
 }
-const crop = document.createElement('canvas'); crop.width = crop.height = 224;
-const cctx = crop.getContext('2d', { willReadFrequently: true });
-function grab({ x, y, w, h }) {
-  const side = Math.max(w, h), cx = x + w / 2, cy = y + h / 2;
-  cctx.fillStyle = '#000'; cctx.fillRect(0, 0, 224, 224);
-  cctx.drawImage(video, cx - side / 2, cy - side / 2, side, side, 0, 0, 224, 224);
-  return crop;
-}
-function thumb() {
-  const t = document.createElement('canvas'); t.width = t.height = 160;
-  t.getContext('2d').drawImage(crop, 0, 0, 160, 160);
-  return t.toDataURL('image/jpeg', 0.75);
+const pad = (r, k) => ({ x: r.x - r.w * k, y: r.y - r.h * k, w: r.w * (1 + 2 * k), h: r.h * (1 + 2 * k) });
+const inside = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+const bboxOf = p => ({ x: p.bbox[0], y: p.bbox[1], w: p.bbox[2], h: p.bbox[3] });
+const around = (x, y) => { const v = visibleRect(), s = Math.min(v.w, v.h) * 0.35; return { x: x - s / 2, y: y - s / 2, w: s, h: s }; };
+const iou = (a, b) => {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  const i = w > 0 && h > 0 ? w * h : 0; return i / (a.w * a.h + b.w * b.h - i);
+};
+const lerpBox = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, w: a.w + (b.w - a.w) * t, h: a.h + (b.h - a.h) * t });
+
+// still copy of the current camera frame (used when the picture is paused and for segmentation)
+const frame = document.createElement('canvas');
+function snapFrame() {
+  frame.width = video.videoWidth; frame.height = video.videoHeight;
+  frame.getContext('2d').drawImage(video, 0, 0);
+  return frame;
 }
 
 /* ---------- models ---------- */
@@ -155,201 +166,489 @@ async function loadModels() {
     throw e;
   } finally { clearInterval(stall); }
 }
-function embed(canvas) {
-  return tf.tidy(() => {
-    const v = net.infer(canvas, true).flatten();
-    return v.div(v.norm()).dataSync().slice();   // L2-normalised Float32Array
+
+// Tap-to-outline: MediaPipe "Magic Touch" interactive segmenter (loaded in the background).
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
+let segmenter = null, segLoading = null, segFailed = false;
+function loadSegmenter() {
+  return segLoading ||= (async () => {
+    const { FilesetResolver, InteractiveSegmenterLegacy } = await import(MP + '/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks(MP + '/wasm');
+    for (const delegate of ['GPU', 'CPU']) {
+      try {
+        return segmenter = await InteractiveSegmenterLegacy.createFromOptions(files, {
+          baseOptions: { modelAssetPath: 'models/magic_touch.tflite', delegate },
+          outputCategoryMask: true, outputConfidenceMasks: false,
+        });
+      } catch (e) { console.warn('segmenter', delegate, e); }
+    }
+    throw new Error('no delegate worked');
+  })().catch(e => { console.warn('Outline model unavailable:', e); segFailed = true; return null; });
+}
+
+/* ---------- recognition ---------- */
+// Embed several regions of an image in one batch. Regions are squared, like the teaching photos.
+async function embedRegions(src, regions) {
+  if (!regions.length) return [];
+  const W = src.videoWidth || src.width, H = src.videoHeight || src.height;
+  const t = tf.tidy(() => {
+    const img = tf.browser.fromPixels(src).toFloat().expandDims(0);
+    const boxes = tf.tensor2d(regions.map(r => {
+      const s = Math.max(r.w, r.h), cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+      return [(cy - s / 2) / H, (cx - s / 2) / W, (cy + s / 2) / H, (cx + s / 2) / W];
+    }));
+    const crops = tf.image.cropAndResize(img, boxes, tf.zeros([regions.length], 'int32'), [224, 224]);
+    const e = net.infer(crops, true);
+    return e.div(e.norm('euclidean', 1, true));      // L2-normalised rows
   });
+  const d = await t.data(), D = t.shape[1]; t.dispose();
+  return regions.map((_, i) => d.slice(i * D, (i + 1) * D));
+}
+function thumbOf(src, r) {
+  const t = document.createElement('canvas'); t.width = t.height = 160;
+  const c = t.getContext('2d'), s = Math.max(r.w, r.h), cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+  c.fillStyle = '#000'; c.fillRect(0, 0, 160, 160);
+  c.drawImage(src, cx - s / 2, cy - s / 2, s, s, 0, 0, 160, 160);
+  return t.toDataURL('image/jpeg', 0.75);
+}
+// A teaching photo: a tight and a loose crop, so it matches close-ups and wider views.
+async function makeSample(src, r) {
+  const [emb, emb2] = await embedRegions(src, [pad(r, 0.1), pad(r, 0.45)]);
+  return { id: uid(), emb, emb2, thumb: thumbOf(src, pad(r, 0.1)) };
 }
 function cosine(a, b) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
-
-// nearest-neighbour matching against your taught photos
-function classify(e) {
-  const scores = [];
+// Similarity of an embedding to each of your objects. The best teaching photo counts most, with support
+// from the next two (so one odd photo can't decide alone). Close-ups are compared with close-up crops;
+// `wide` (for scan squares that include surroundings) also allows each photo's wider crop.
+function scoreAll(e, wide = false) {
+  const out = [];
   for (const o of objects) {
     if (!o.samples?.length) continue;
-    const sims = o.samples.map(s => cosine(e, s.emb)).sort((a, b) => b - a);
-    const k = Math.min(3, sims.length);
-    scores.push({ o, score: sims.slice(0, k).reduce((a, b) => a + b, 0) / k });
+    const sims = o.samples.map(s => Math.max(cosine(e, s.emb), wide && s.emb2 ? cosine(e, s.emb2) : -1)).sort((a, b) => b - a);
+    const [s1, s2 = s1, s3 = s2] = sims;
+    out.push({ o, score: (2 * s1 + s2 + s3) / 4 });
   }
-  scores.sort((a, b) => b.score - a.score);
-  const [best, second] = scores;
-  if (!best || best.score < settings.threshold) return null;
-  if (second && best.score - second.score < 0.015) return null;   // too close to call
-  return best;
+  return out.sort((a, b) => b.score - a.score);
+}
+function decide(scores, extra = 0) {
+  const [b, s] = scores;
+  if (!b || b.score < settings.threshold + extra) return null;
+  if (s && b.score - s.score < 0.015) return null;    // too close to call between two objects
+  return b;
 }
 
+/* ---------- segmentation (tap → outline) ---------- */
+const small = document.createElement('canvas');
+async function segmentAt(src, vx, vy) {
+  let s = segmenter;
+  if (!s && !segFailed) s = await Promise.race([loadSegmenter(), sleep(150).then(() => null)]);
+  if (!s) { if (!segFailed) toast('Precise outlines are still loading…'); return null; }
+  const k = Math.min(1, 640 / Math.max(src.width, src.height));
+  small.width = Math.round(src.width * k); small.height = Math.round(src.height * k);
+  small.getContext('2d').drawImage(src, 0, 0, small.width, small.height);
+  let data, w, h;
+  try {
+    s.segment(small, { keypoint: { x: clamp(vx / src.width, 0, 1), y: clamp(vy / src.height, 0, 1) } }, r => {
+      const m = r.categoryMask; if (!m) return;
+      w = m.width; h = m.height; data = m.getAsUint8Array().slice();
+    });
+  } catch (e) { console.warn(e); return null; }
+  if (!data) return null;
+  const c = component(data, w, h, clamp(Math.round(vx / src.width * w), 0, w - 1), clamp(Math.round(vy / src.height * h), 0, h - 1));
+  const area = c.n / (w * h);
+  if (area < 0.0015 || area > 0.6) return null;      // nothing sensible under the finger
+  const sx = src.width / w, sy = src.height / h;
+  return { box: { x: c.x0 * sx, y: c.y0 * sy, w: (c.x1 - c.x0 + 1) * sx, h: (c.y1 - c.y0 + 1) * sy }, canvas: outlineCanvas(c.comp, w, h) };
+}
+// the connected blob of the mask under the tapped pixel
+function component(data, w, h, px, py) {
+  const fg = data[py * w + px], comp = new Uint8Array(w * h), st = new Int32Array(w * h);
+  let n = 0, sp = 0, x0 = w, y0 = h, x1 = 0, y1 = 0;
+  st[sp++] = py * w + px; comp[py * w + px] = 1;
+  while (sp) {
+    const i = st[--sp], x = i % w, y = (i / w) | 0; n++;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (x > 0 && !comp[i - 1] && data[i - 1] === fg) { comp[i - 1] = 1; st[sp++] = i - 1; }
+    if (x < w - 1 && !comp[i + 1] && data[i + 1] === fg) { comp[i + 1] = 1; st[sp++] = i + 1; }
+    if (y > 0 && !comp[i - w] && data[i - w] === fg) { comp[i - w] = 1; st[sp++] = i - w; }
+    if (y < h - 1 && !comp[i + w] && data[i + w] === fg) { comp[i + w] = 1; st[sp++] = i + w; }
+  }
+  return { comp, n, x0, y0, x1, y1 };
+}
+// image with a glowing edge around the object and the surroundings dimmed
+function outlineCanvas(comp, w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d'), img = ctx.createImageData(w, h), p = img.data, thick = new Uint8Array(w * h);
+  const r = Math.max(1, Math.round(Math.max(w, h) / 260));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (!comp[i] || (x > 0 && y > 0 && x < w - 1 && y < h - 1 && comp[i - 1] && comp[i + 1] && comp[i - w] && comp[i + w])) continue;
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx >= 0 && yy >= 0 && xx < w && yy < h) thick[yy * w + xx] = 1;
+    }
+  }
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4;
+    if (thick[i]) { p[o] = 255; p[o + 1] = 107; p[o + 2] = 74; p[o + 3] = 255; }
+    else if (comp[i]) { p[o] = p[o + 1] = p[o + 2] = 255; p[o + 3] = 34; }
+    else p[o + 3] = 125;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+/* ---------- live scanning of the whole view ---------- */
+let preds = [], results = new Map(), tracks = new Map(), grid = [], gridKey = '', gi = 0, tickMs = 100;
+function buildGrid(v) {
+  const m = Math.min(v.w, v.h), out = [];
+  const steps = (start, len, side, step) => {
+    const a = []; for (let p = 0; p + side <= len + 1; p += step) a.push(start + p);
+    const last = start + len - side;
+    if (!a.length) a.push(start); else if (last - a[a.length - 1] > step * 0.3) a.push(last);
+    return a;
+  };
+  for (const [f, st] of [[0.8, 0.4], [0.5, 0.25]]) {
+    const side = m * f, step = m * st;
+    for (const y of steps(v.y, v.h, side, step)) for (const x of steps(v.x, v.w, side, step)) out.push({ x, y, w: side, h: side, grid: true });
+  }
+  return out;
+}
+async function tick() {
+  const t0 = performance.now();
+  const scan = settings.scan && !teach && objects.some(o => o.samples?.length);
+  preds = (settings.detect || scan || objects.some(o => o.link)) ? await coco.detect(video, 15, 0.35) : [];
+  if (scan) {
+    const v = visibleRect(), key = [v.x, v.y, v.w, v.h].map(Math.round).join();
+    if (key !== gridKey) { gridKey = key; grid = buildGrid(v); gi = 0; results.clear(); }
+    // regions to check this frame: detector boxes first, then the next few grid squares (round-robin)
+    const regs = preds.filter(p => p.score >= 0.4).slice(0, 3).map((p, i) => ({ key: 'c' + i, ...bboxOf(p) }));
+    const n = Math.min(grid.length, (tickMs > 300 ? 4 : 8) - regs.length);
+    for (let k = 0; k < n; k++) { const i = (gi + k) % grid.length; regs.push({ key: 'g' + i, ...grid[i] }); }
+    gi = (gi + n) % Math.max(1, grid.length);
+    const embs = await embedRegions(video, regs), now = performance.now();
+    regs.forEach((r, i) => {
+      const d = decide(scoreAll(embs[i], r.grid), r.grid ? 0.02 : 0), prev = results.get(r.key);
+      results.set(r.key, { r, d, t: now, streak: d ? (prev?.d?.o.id === d.o.id ? prev.streak + 1 : 1) : 0 });
+    });
+    for (const [k, v] of results) if (now - v.t > (k[0] === 'c' ? 700 : 2500)) results.delete(k);
+  } else results.clear();
+  updateTracks();
+  tickMs = performance.now() - t0;
+}
+function updateTracks() {
+  const now = performance.now(), hits = new Map();
+  const add = (o, h) => { if (!hits.has(o.id)) hits.set(o.id, []); hits.get(o.id).push(h); };
+  for (const v of results.values()) if (v.d) add(v.d.o, { r: v.r, score: v.d.score, streak: v.streak });
+  for (const p of preds) {
+    const o = p.score >= 0.5 && objects.find(o => o.link === p.class);
+    if (o) add(o, { r: bboxOf(p), score: p.score, streak: 9, link: true });
+  }
+  for (const [id, hs] of hits) {
+    hs.sort((a, b) => b.score - a.score);
+    let box = hs.find(h => !h.r.grid)?.r;   // prefer a tight detector box
+    if (!box) {   // otherwise average the grid squares that matched, weighted by how well
+      let sw = 0, x = 0, y = 0, x2 = 0, y2 = 0;
+      for (const { r, score } of hs) { const w = score - settings.threshold + 0.01; sw += w; x += r.x * w; y += r.y * w; x2 += (r.x + r.w) * w; y2 += (r.y + r.h) * w; }
+      box = { x: x / sw, y: y / sw, w: (x2 - x) / sw, h: (y2 - y) / sw };
+    }
+    const ok = hs.length >= 2 || hs.some(h => h.streak >= 2), t = tracks.get(id);
+    if (t) { t.box = lerpBox(t.box, box, 0.5); t.score = hs[0].score; t.last = now; t.link = !!hs[0].link; if (ok && !t.confirmed) announce(t); t.confirmed ||= ok; }
+    else { const nt = { id, box, score: hs[0].score, last: now, link: !!hs[0].link, confirmed: ok }; tracks.set(id, nt); if (ok) announce(nt); }
+  }
+  for (const [id, t] of tracks) if (now - t.last > 1200 || !objects.some(o => o.id === id)) tracks.delete(id);
+}
+function announce(t) {
+  const o = objects.find(o => o.id === t.id);
+  if (o && settings.speak && 'speechSynthesis' in window) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(o.name)); }
+}
+const shownTracks = () => [...tracks.values()].filter(t => t.confirmed).map(t => ({ ...t, o: objects.find(o => o.id === t.id) })).filter(t => t.o);
+
 /* ---------- main loop ---------- */
-let running = false, preds = [], lastEmbed = 0, history = [], match = null, spoken = null;
+let running = false;
 async function loop() {
   if (running) return;
   running = true;
   while (view === 'cam' && document.visibilityState === 'visible') {
-    if (coco && net && video.readyState >= 2 && video.videoWidth) {
-      try {
-        preds = settings.detect ? await coco.detect(video, 12, 0.5) : [];
-        const now = performance.now();
-        if (!teach && now - lastEmbed > 350 && objects.some(o => o.samples?.length)) {
-          lastEmbed = now;
-          const r = classify(embed(grab(reticleRegion())));
-          history = [...history.slice(-2), r?.o.id || null];
-          const stable = history.filter(id => id && id === r?.o.id).length >= 2 ? r : (r ? match : null);
-          setMatch(stable);
-        } else if (teach || !objects.some(o => o.samples?.length)) setMatch(null);
-        draw();
-      } catch (e) { console.error(e); }
+    if (coco && net && !frozen && video.readyState >= 2 && video.videoWidth) {
+      try { await tick(); } catch (e) { console.error(e); }
     }
+    draw();
     await new Promise(r => requestAnimationFrame(r));
   }
   running = false;
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loop(); });
 
-function setMatch(m) {
-  match = m;
-  const b = $('#match');
-  $('#reticle').classList.toggle('hit', !!m);
-  if (!m) { b.hidden = true; spoken = null; return; }
-  const o = objects.find(x => x.id === m.o.id) || m.o;
-  b.innerHTML = `<b>${esc(o.name)}</b> <span class="muted">${Math.round(m.score * 100)}%</span><small>${esc(o.desc || (o.chars?.length ? o.chars.join(' · ') : 'Tap for details'))}</small>`;
-  b.hidden = false;
-  if (settings.speak && spoken !== o.id && 'speechSynthesis' in window) {
-    spoken = o.id; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(o.name));
-  }
-}
-$('#match').onclick = () => match && showObject(objects.find(x => x.id === match.o.id));
-
-function boxes() {
-  const f = fit();
-  return preds.map(p => {
-    const [x, y, w, h] = p.bbox, linked = objects.find(o => o.link === p.class);
-    return { p, linked, x: x * f.s + f.ox, y: y * f.s + f.oy, w: w * f.s, h: h * f.s };
-  });
-}
+/* ---------- drawing ---------- */
+let flashSel = null;   // brief outline shown after a teaching tap
 function draw() {
-  const dpr = devicePixelRatio || 1, W = overlay.clientWidth, H = overlay.clientHeight;
-  if (overlay.width !== W * dpr || overlay.height !== H * dpr) { overlay.width = W * dpr; overlay.height = H * dpr; }
+  const dpr = devicePixelRatio || 1, W = overlay.clientWidth, H = overlay.clientHeight, now = performance.now();
+  if (overlay.width !== Math.round(W * dpr) || overlay.height !== Math.round(H * dpr)) { overlay.width = Math.round(W * dpr); overlay.height = Math.round(H * dpr); }
   octx.setTransform(dpr, 0, 0, dpr, 0, 0);
   octx.clearRect(0, 0, W, H);
-  const mirror = settings.facing === 'user';
-  octx.font = '600 14px system-ui,sans-serif';
-  for (const b of boxes()) {
-    const col = b.linked ? '#ff6b4a' : '#ffffff';
-    octx.lineWidth = 2.5; octx.strokeStyle = col;
-    octx.beginPath(); octx.roundRect(b.x, b.y, b.w, b.h, 10); octx.stroke();
-    const label = (b.linked ? b.linked.name : b.p.class) + ' ' + Math.round(b.p.score * 100) + '%';
-    const tw = octx.measureText(label).width + 14, ty = Math.min(H - 26, Math.max(4, b.y - 26)), lx = Math.max(4, Math.min(b.x, W - tw - 4));
+  if (!video.videoWidth) return renderTags([]);
+  const live = !sel, list = live ? shownTracks() : [];
+
+  const topMin = $('#topbar').offsetHeight + 4 + ($('#teachBar').hidden ? 0 : $('#teachBar').offsetHeight + 8);
+  if (live && settings.detect) {   // built-in detections (not already shown as one of your objects)
+    octx.font = '600 13px system-ui,sans-serif';
+    for (const p of preds) {
+      if (p.score < 0.5 || list.some(t => t.o.link === p.class || iou(t.box, bboxOf(p)) > 0.5)) continue;
+      const r = rectToScreen(bboxOf(p));
+      brackets(r, 'rgba(255,255,255,.9)');
+      const label = `${p.class} ${pct(p.score)}`, tw = octx.measureText(label).width + 12;
+      const lx = clamp(r.x, 4, W - tw - 16), ly = clamp(r.y + 6, topMin, H - 26);
+      octx.fillStyle = 'rgba(0,0,0,.55)'; octx.beginPath(); octx.roundRect(lx + 6, ly, tw, 22, 6); octx.fill();
+      octx.fillStyle = '#fff'; octx.fillText(label, lx + 12, ly + 15);
+    }
+  }
+  const s = sel || (flashSel && flashSel.until > now ? flashSel : null);
+  if (s) drawSelection(s, W, H, dpr, now);
+  renderTags(list, W, H, topMin);
+  if (sel && !sel.busy) popLeader(H);
+  setStatus(teach ? 'Teach mode' : frozen ? 'Paused' : list.length ? `${list.length} of your objects in view` :
+    settings.detect && preds.some(p => p.score >= 0.5) ? `${preds.filter(p => p.score >= 0.5).length} things detected` : 'Scanning…');
+}
+function brackets(r, col) {
+  const L = Math.min(18, r.w / 3, r.h / 3);
+  octx.strokeStyle = col; octx.lineWidth = 3; octx.lineCap = 'round'; octx.beginPath();
+  for (const [x, y, dx, dy] of [[r.x, r.y, 1, 1], [r.x + r.w, r.y, -1, 1], [r.x, r.y + r.h, 1, -1], [r.x + r.w, r.y + r.h, -1, -1]]) {
+    octx.moveTo(x + dx * L, y); octx.lineTo(x, y); octx.lineTo(x, y + dy * L);
+  }
+  octx.stroke();
+}
+function leader(ax, ay, ex, ey) {
+  octx.lineCap = 'round';
+  octx.strokeStyle = 'rgba(0,0,0,.35)'; octx.lineWidth = 5; octx.beginPath(); octx.moveTo(ax, ay); octx.lineTo(ex, ey); octx.stroke();
+  octx.strokeStyle = '#fff'; octx.lineWidth = 2.5; octx.beginPath(); octx.moveTo(ax, ay); octx.lineTo(ex, ey); octx.stroke();
+  octx.fillStyle = '#fff'; octx.beginPath(); octx.arc(ax, ay, 8, 0, 7); octx.fill();
+  octx.fillStyle = ACC; octx.beginPath(); octx.arc(ax, ay, 5, 0, 7); octx.fill();
+}
+function drawSelection(s, W, H, dpr, now) {
+  if (s.outline) {
+    const f = fit(), m = isMirror();
     octx.save();
-    if (mirror) { octx.translate(lx * 2 + tw, 0); octx.scale(-1, 1); }   // keep text readable when mirrored
-    octx.fillStyle = col; octx.beginPath(); octx.roundRect(lx, ty, tw, 24, 7); octx.fill();
-    octx.fillStyle = b.linked ? '#fff' : '#111'; octx.fillText(label, lx + 7, ty + 17);
+    octx.setTransform(dpr * (m ? -f.s : f.s), 0, 0, dpr * f.s, dpr * (m ? f.cw - f.ox : f.ox), dpr * f.oy);
+    octx.imageSmoothingEnabled = true;
+    octx.drawImage(s.outline, 0, 0, f.vw, f.vh);
     octx.restore();
+  } else if (s.region) {
+    const r = rectToScreen(s.region);
+    octx.fillStyle = 'rgba(0,0,0,.49)'; octx.beginPath(); octx.rect(0, 0, W, H); octx.roundRect(r.x, r.y, r.w, r.h, 16); octx.fill('evenodd');
+    octx.strokeStyle = ACC; octx.lineWidth = 3; octx.beginPath(); octx.roundRect(r.x, r.y, r.w, r.h, 16); octx.stroke();
   }
-  const n = preds.length;
-  setStatus(teach ? 'Teach mode' : settings.detect ? (n ? `${n} object${n > 1 ? 's' : ''} detected` : 'Looking…') : 'Detection off');
+  if (s.busy) {   // pulsing ring while it works
+    const [x, y] = toScreen(...s.pt), k = (now / 700) % 1;
+    octx.strokeStyle = `rgba(255,255,255,${1 - k})`; octx.lineWidth = 3;
+    octx.beginPath(); octx.arc(x, y, 12 + 34 * k, 0, 7); octx.stroke();
+    octx.fillStyle = ACC; octx.beginPath(); octx.arc(x, y, 6, 0, 7); octx.fill();
+  }
 }
 
-// tap a detection box
+// floating labels that point at your objects in the live view
+const tagEls = new Map();
+function renderTags(list, W, H, topMin) {
+  for (const [id, el] of tagEls) if (!list.some(t => t.id === id)) { el.remove(); tagEls.delete(id); }
+  if (!list.length) return;
+  const below = ['#hint', '#camControls'].map($).find(e => !e.hidden);
+  const botMax = below ? below.offsetTop - 10 : H - 16;
+  const items = list.map(t => ({ t, sb: rectToScreen(t.box) })).sort((a, b) => a.sb.y - b.sb.y), placed = [];
+  for (const { t, sb } of items) {
+    let el = tagEls.get(t.id);
+    if (!el) { el = document.createElement('button'); el.className = 'tagb'; el.dataset.id = t.id; $('#tags').append(el); tagEls.set(t.id, el); }
+    const o = t.o, chips = (o.chars || []).slice(0, 3);
+    const html = `<b>${esc(o.name)}</b><span class="pc">${t.link ? esc(o.link) : pct(t.score)}</span>` +
+      (o.desc ? `<small>${esc(o.desc)}</small>` : '') +
+      (chips.length ? `<span class="chips">${chips.map(c => `<span>${esc(c)}</span>`).join('')}</span>` : '');
+    if (el._h !== html) { el.innerHTML = html; el._h = html; }
+    const bw = el.offsetWidth, bh = el.offsetHeight;
+    // point at the middle of the object (kept on screen); label sits just above that point, or below if no room
+    const vx0 = Math.max(sb.x, 0), vx1 = Math.min(sb.x + sb.w, W), vy0 = Math.max(sb.y, topMin), vy1 = Math.min(sb.y + sb.h, botMax);
+    const ax = clamp((vx0 + vx1) / 2, 12, W - 12), ay = clamp((vy0 + vy1) / 2, topMin + 12, botMax - 12);   // middle of the visible part
+    let x = clamp(ax - bw / 2, 8, W - bw - 8), y = ay - bh - 30;
+    if (y < topMin) y = ay + 30;
+    y = clamp(y, topMin, Math.max(topMin, botMax - bh));
+    for (const p of placed) if (x < p.x + p.w && x + bw > p.x && y < p.y + p.h + 6 && y + bh + 6 > p.y) y = p.y + p.h + 8;
+    placed.push({ x, y, w: bw, h: bh });
+    el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+    brackets(sb, ACC);
+    leader(ax, ay, clamp(ax, x + 18, x + bw - 18), ay < y ? y : ay > y + bh ? y + bh : y + bh / 2);
+  }
+}
+$('#tags').onclick = e => {
+  const id = e.target.closest('.tagb')?.dataset.id, t = id && tracks.get(id);
+  if (!t) return;
+  const cx = t.box.x + t.box.w / 2, cy = t.box.y + t.box.h / 2;
+  teach ? teachTap(cx, cy) : selectAt(cx, cy, t.box);
+};
+
+/* ---------- pause & select ---------- */
+let frozen = false, sel = null, selToken = 0;
+function freeze() {
+  if (frozen || !video.videoWidth) return;
+  snapFrame(); video.pause(); frozen = true; chrome();
+}
+function unfreeze() {
+  selToken++; sel = null; renderPop();
+  if (frozen) { frozen = false; video.play().catch(() => {}); }
+  chrome();
+}
+function chrome() {
+  $('#camControls').hidden = frozen;
+  $('#btnResume').hidden = !frozen;
+  $('#hint').hidden = !!teach || !!sel;
+  $('#hint').textContent = frozen ? 'Tap any object in the picture' : 'Tap any object to identify it';
+}
+$('#btnResume').onclick = unfreeze;
+$('#btnShutter').onclick = () => { if (!video.videoWidth) return toast('Camera not ready yet'); freeze(); };
+
+const predAt = (x, y) => preds.filter(p => p.score >= 0.4 && inside(bboxOf(p), x, y)).sort((a, b) => a.bbox[2] * a.bbox[3] - b.bbox[2] * b.bbox[3])[0];
+const trackAt = (x, y) => shownTracks().filter(t => inside(t.box, x, y)).sort((a, b) => a.box.w * a.box.h - b.box.w * b.box.h)[0];
+
 overlay.addEventListener('click', ev => {
-  const r = overlay.getBoundingClientRect();
-  let x = ev.clientX - r.left; const y = ev.clientY - r.top;
-  if (settings.facing === 'user') x = r.width - x;
-  const hit = boxes().filter(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h)
-                     .sort((a, b) => a.w * a.h - b.w * b.h)[0];
-  if (!hit) return;
-  if (hit.linked) return showObject(hit.linked);
-  const [bx, by, bw, bh] = hit.p.bbox;
-  grab({ x: bx, y: by, w: bw, h: bh });
-  const shot = { id: uid(), emb: embed(crop), thumb: thumb() };
-  openSheet(`
-    <img src="${shot.thumb}" alt="" style="width:96px;border-radius:12px;float:right;margin-left:12px">
-    <h3>${esc(cap(hit.p.class))}</h3>
-    <p class="muted">Built-in detection · ${Math.round(hit.p.score * 100)}% sure</p>
-    <p>Save it to your library to add your own description and characteristics.</p>
-    <div class="acts" style="clear:both">
-      <button class="pill accent" data-a="new">Save as my object</button>
-      ${objects.length ? '<button class="pill" data-a="pick">Add photo to existing…</button>' : ''}
-    </div>`, {
-    new: () => openEditor(null, { name: cap(hit.p.class), link: hit.p.class, samples: [shot] }),
-    pick: () => pickExisting(shot),
-  });
+  if (!video.videoWidth) return;
+  const r = overlay.getBoundingClientRect(), [vx, vy] = fromScreen(ev.clientX - r.left, ev.clientY - r.top);
+  teach ? teachTap(vx, vy) : selectAt(vx, vy);
 });
-const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 
-$('#btnDetect').onclick = () => {
-  saveSetting('detect', !settings.detect);
-  $('#btnDetect').classList.toggle('on', settings.detect);
-  if (!settings.detect) { preds = []; draw(); }
-};
-
-/* ---------- shutter ---------- */
-let teach = null;   // draft object being taught
-$('#btnShutter').onclick = () => {
-  if (!net || !video.videoWidth) return toast('Camera not ready yet');
-  const shot = { id: uid(), emb: embed(grab(reticleRegion())), thumb: thumb() };
-  if (teach) {
-    teach.samples.push(shot);
-    $('#teachCount').textContent = teach.samples.length;
-    flash();
-    return;
-  }
-  const guess = match && objects.find(o => o.id === match.o.id);
-  const center = boxes().find(b => {
-    const r = $('#reticle').getBoundingClientRect(), s = overlay.getBoundingClientRect();
-    const cx = r.left - s.left + r.width / 2, cy = r.top - s.top + r.height / 2;
-    return cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h;
-  });
-  openSheet(`
-    <img src="${shot.thumb}" alt="" style="width:96px;border-radius:12px;float:right;margin-left:12px">
-    <h3>${guess ? 'Looks like ' + esc(guess.name) : center ? 'Looks like a ' + esc(center.p.class) : 'New photo'}</h3>
-    <p class="muted">What would you like to do with this photo?</p>
-    <div class="acts" style="clear:both">
-      ${guess ? `<button class="pill accent" data-a="add">Add to “${esc(guess.name)}”</button>` : ''}
-      <button class="pill ${guess ? '' : 'accent'}" data-a="new">Create new object</button>
-      ${objects.length ? '<button class="pill" data-a="pick">Add to another object…</button>' : ''}
-    </div>`, {
-    add: () => addSample(guess, shot),
-    new: () => openEditor(null, { name: center && !guess ? cap(center.p.class) : '', link: center?.p.class || '', samples: [shot] }),
-    pick: () => pickExisting(shot),
-  });
-};
-function flash() {
-  const s = $('#stage'); s.animate?.([{ filter: 'brightness(1.8)' }, { filter: 'none' }], { duration: 180 });
+async function selectAt(vx, vy, hint) {
+  if (!net) return toast('The AI is still loading');
+  const track = trackAt(vx, vy);
+  freeze();
+  const token = ++selToken;
+  sel = { pt: [vx, vy], busy: true }; renderPop(); chrome();
+  const seg = await segmentAt(frame, vx, vy);
+  if (token !== selToken) return;
+  const coco = predAt(vx, vy);
+  const region = seg?.box || hint || (coco && bboxOf(coco)) || around(vx, vy);
+  const sample = await makeSample(frame, region);
+  if (token !== selToken) return;
+  sel = { pt: [vx, vy], region, outline: seg?.canvas || null, coco, track: track && { id: track.id, score: track.score }, sample };
+  identify(); renderPop();
 }
+// work out which of your objects the selected thing is
+function identify() {
+  const s = sel; if (!s || s.busy) return;
+  const scores = scoreAll(s.sample.emb);
+  let match = decide(scores);
+  const tracked = !match && s.track && objects.find(o => o.id === s.track.id);
+  if (tracked) match = { o: tracked, score: s.track.score };
+  const linked = !match && s.coco && objects.find(o => o.link === s.coco.class);
+  if (linked) match = { o: linked, score: s.coco.score, viaLink: true };
+  s.match = match;
+  s.near = !match && scores[0]?.score >= settings.threshold - 0.1 ? scores[0] : null;
+}
+
+/* ---------- popup that points at the selected object ---------- */
+const charHtml = c => { const i = c.indexOf(':'); return i > 0 && i < 40 ? `<li><b>${esc(c.slice(0, i))}</b>${esc(c.slice(i + 1))}</li>` : `<li>${esc(c)}</li>`; };
+function renderPop() {
+  const p = $('#pop');
+  if (!sel || view !== 'cam') { p.hidden = true; return; }
+  const [ax, ay] = toScreen(...sel.pt), W = overlay.clientWidth;
+  p.className = W >= 640 ? (ax > W / 2 ? 'left' : 'right') : ay > overlay.clientHeight * 0.5 ? 'top' : 'bottom';
+  p.hidden = false;
+  if (sel.busy) { p.innerHTML = '<div class="phd"><div class="spin sm"></div><div><h3>Looking…</h3><small>Outlining and identifying the object</small></div></div>'; return; }
+  const head = (img, title, sub) => `<div class="phd"><img src="${img}" alt=""><div><h3>${title}</h3><small>${sub}</small></div>
+    <button class="x" data-p="close" aria-label="Close and resume camera">×</button></div>`;
+  const m = sel.match, o = m && objects.find(x => x.id === m.o.id);
+  const added = sel.added ? '<button class="pill" disabled>Photo added ✓</button>' : '';
+  if (o) {
+    p.innerHTML = head(o.samples?.[0]?.thumb || sel.sample.thumb, esc(o.name),
+        m.viaLink ? `Detected as ${esc(sel.coco.class)} · ${pct(m.score)}` : `Recognised · ${pct(m.score)} match`) +
+      `<div class="pb">${o.desc ? `<p>${esc(o.desc)}</p>` : '<p class="muted">No description yet — tap Edit to add one.</p>'}
+        ${o.chars?.length ? `<h4>Characteristics</h4><ul class="kv">${o.chars.map(charHtml).join('')}</ul>` : ''}
+        ${sel.coco && !m.viaLink ? `<p class="muted">Built-in detector also sees: ${esc(sel.coco.class)}</p>` : ''}</div>
+      <div class="acts"><button class="pill accent" data-p="edit">Edit</button>
+        ${added || '<button class="pill" data-p="add">Add this photo</button>'}
+        <button class="pill" data-p="notit">Not ${esc(o.name)}?</button></div>`;
+  } else {
+    const title = sel.coco ? cap(sel.coco.class) : 'Unknown object';
+    p.innerHTML = head(sel.sample.thumb, esc(title),
+        sel.coco ? `Built-in detection · ${pct(sel.coco.score)} · not in your library` : 'Not in your library yet') +
+      `<div class="pb">${sel.near ? `<p>Could it be <b>${esc(sel.near.o.name)}</b>? (${pct(sel.near.score)})</p>` :
+        '<p class="muted">Save it to add a description and characteristics. The camera will learn to recognise it.</p>'}</div>
+      <div class="acts">${sel.near && !sel.added ? `<button class="pill accent" data-p="yes">Yes, it’s ${esc(sel.near.o.name)}</button>` : ''}
+        <button class="pill ${sel.near ? '' : 'accent'}" data-p="new">Save as new object</button>
+        ${objects.length && !sel.added ? '<button class="pill" data-p="pick">Add to existing…</button>' : added}</div>`;
+  }
+}
+function popLeader(H) {
+  const p = $('#pop'); if (p.hidden) return;
+  const pr = p.getBoundingClientRect(), sr = overlay.getBoundingClientRect(), [ax, ay] = toScreen(...sel.pt);
+  const top = pr.top - sr.top, bottom = pr.bottom - sr.top, left = pr.left - sr.left, right = pr.right - sr.left;
+  if (ay >= top && ay <= bottom && ax >= left && ax <= right) return;
+  if (ax > left + 24 && ax < right - 24) leader(ax, ay, ax, ay < top ? top : bottom);
+  else leader(ax, ay, ax < left ? left : right, clamp(ay, top + 24, bottom - 24));
+}
+$('#pop').onclick = async e => {
+  const a = e.target.closest('[data-p]')?.dataset.p; if (!a || !sel || sel.busy) return;
+  const s = sel, o = s.match && objects.find(x => x.id === s.match.o.id);
+  const newPreset = () => ({ name: s.coco ? cap(s.coco.class) : '', samples: s.added ? [] : [s.sample] });
+  if (a === 'close') unfreeze();
+  else if (a === 'edit') openEditor(o, {}, 'cam');
+  else if (a === 'add') { await addSample(o, s.sample); s.added = true; renderPop(); }
+  else if (a === 'yes') { await addSample(s.near.o, s.sample); s.added = true; identify(); renderPop(); }
+  else if (a === 'new') openEditor(null, newPreset(), 'cam');
+  else if (a === 'pick') pickExisting(s.sample, () => { s.added = true; identify(); renderPop(); });
+  else if (a === 'notit') openSheet(`<h3>What is it then?</h3>
+      <div class="acts"><button class="pill accent" data-a="new">Save as new object</button>
+      ${objects.length > 1 && !s.added ? '<button class="pill" data-a="pick">Add to another object…</button>' : ''}</div>`, {
+      new: () => openEditor(null, newPreset(), 'cam'),
+      pick: () => pickExisting(s.sample, () => { s.added = true; identify(); renderPop(); }),
+    });
+};
+
 async function addSample(o, shot) {
+  o = objects.find(x => x.id === o.id) || o;
   o.samples = [...(o.samples || []), shot]; o.updated = Date.now();
   await dbPut(o); await reload(); closeSheet(); toast(`Photo added to ${o.name} (${o.samples.length})`);
 }
-function pickExisting(shot) {
+function pickExisting(shot, done) {
   openSheet(`<h3>Add photo to…</h3>
     <ul id="pickList" style="list-style:none;padding:0">${objects.map(o =>
       `<li><button class="pill wide" data-a="o${esc(o.id)}" style="text-align:left">${esc(o.name)}</button></li>`).join('')}</ul>`,
-    Object.fromEntries(objects.map(o => ['o' + o.id, () => addSample(o, shot)])));
+    Object.fromEntries(objects.map(o => ['o' + o.id, async () => { await addSample(o, shot); done?.(); }])));
 }
 
-$('#btnLibrary').onclick = () => go('lib');
-$('#btnNewHint').onclick = () => openEditor(null, {});
+/* ---------- teaching ---------- */
+let teach = null, teachBusy = false;   // draft object being taught
+$('#btnLibrary').onclick = () => { unfreeze(); go('lib'); };
+$('#btnNewHint').onclick = () => openEditor(null, {}, 'cam');
 $('#btnTeachDone').onclick = () => endTeach();
-
 function startTeach() {
+  unfreeze();
   teach = draft;
   $('#teachName').textContent = draft.name || 'new object';
   $('#teachCount').textContent = draft.samples.length;
   $('#teachBar').hidden = false; $('#btnTeachDone').hidden = false;
-  $('#btnLibrary').hidden = true; $('#btnNewHint').hidden = true;
-  $('#reticle').classList.add('teach'); $('#btnShutter').classList.add('teach');
-  setMatch(null);
-  go('cam');
+  $('#btnLibrary').hidden = true; $('#btnNewHint').hidden = true; $('#btnShutter').hidden = true;
+  chrome(); go('cam');
 }
 function endTeach() {
   teach = null;
   $('#teachBar').hidden = true; $('#btnTeachDone').hidden = true;
-  $('#btnLibrary').hidden = false; $('#btnNewHint').hidden = false;
-  $('#reticle').classList.remove('teach'); $('#btnShutter').classList.remove('teach');
-  renderEditor(); go('edit');
+  $('#btnLibrary').hidden = false; $('#btnNewHint').hidden = false; $('#btnShutter').hidden = false;
+  chrome(); renderEditor(); go('edit');
+}
+async function teachTap(vx, vy) {
+  if (teachBusy) return;
+  if (!net) return toast('The AI is still loading');
+  teachBusy = true;
+  try {
+    snapFrame();
+    flashSel = { pt: [vx, vy], busy: true, until: Infinity };
+    const seg = await segmentAt(frame, vx, vy), coco = predAt(vx, vy);
+    const region = seg?.box || (coco && bboxOf(coco)) || around(vx, vy);
+    teach.samples.push(await makeSample(frame, region));
+    $('#teachCount').textContent = teach.samples.length;
+    flashSel = { region, outline: seg?.canvas, until: performance.now() + 900 };
+    stage.animate?.([{ filter: 'brightness(1.6)' }, { filter: 'none' }], { duration: 200 });
+  } catch (e) { console.error(e); flashSel = null; }
+  finally { teachBusy = false; }
 }
 
-/* ---------- info sheet ---------- */
+/* ---------- small sheet (choices & confirmations) ---------- */
 let sheetActs = {};
 function openSheet(html, acts = {}) {
   $('#sheetBody').innerHTML = html; sheetActs = acts; $('#sheet').hidden = false;
@@ -359,21 +658,14 @@ $('#sheetClose').onclick = closeSheet;
 $('#sheet').onclick = e => {
   if (e.target.id === 'sheet') return closeSheet();
   const a = e.target.closest('[data-a]')?.dataset.a;
-  if (a && sheetActs[a]) { const fn = sheetActs[a]; if (!/^(add)$/.test(a)) closeSheet(); fn(); }
+  if (a && sheetActs[a]) { const fn = sheetActs[a]; if (a[0] !== 'o') closeSheet(); fn(); }
 };
-function showObject(o) {
-  if (!o) return;
-  openSheet(`
-    ${o.samples?.[0] ? `<img src="${o.samples[0].thumb}" alt="" style="width:96px;border-radius:12px;float:right;margin-left:12px">` : ''}
-    <h3>${esc(o.name)}</h3>
-    ${o.link ? `<p class="muted">Also detected as: ${esc(o.link)}</p>` : ''}
-    <p>${o.desc ? esc(o.desc) : '<span class="muted">No description yet.</span>'}</p>
-    <div style="clear:both"></div>
-    ${o.chars?.length ? `<b>Characteristics</b><ul>${o.chars.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
-    <p class="muted">${o.samples?.length || 0} teaching photo${o.samples?.length === 1 ? '' : 's'}</p>
-    <div class="acts"><button class="pill accent" data-a="edit">Edit</button></div>`,
-    { edit: () => openEditor(o) });
-}
+
+$('#btnDetect').onclick = () => {
+  saveSetting('detect', !settings.detect);
+  $('#btnDetect').classList.toggle('on', settings.detect);
+  toast(settings.detect ? 'Showing everyday objects' : 'Only showing your objects');
+};
 
 /* ---------- library ---------- */
 $('#search').oninput = renderList;
@@ -397,11 +689,13 @@ $('#thOut').textContent = Math.round(settings.threshold * 100) + '%';
 $('#threshold').oninput = e => { saveSetting('threshold', +e.target.value); $('#thOut').textContent = Math.round(e.target.value * 100) + '%'; };
 $('#speak').checked = settings.speak;
 $('#speak').onchange = e => saveSetting('speak', e.target.checked);
+$('#scan').checked = settings.scan;
+$('#scan').onchange = e => saveSetting('scan', e.target.checked);
 $('#btnDetect').classList.toggle('on', settings.detect);
 
 $('#btnExport').onclick = () => {
   const data = { app: 'object-lens', version: 1, exported: new Date().toISOString(),
-    objects: objects.map(o => ({ ...o, samples: (o.samples || []).map(s => ({ ...s, emb: Array.from(s.emb) })) })) };
+    objects: objects.map(o => ({ ...o, samples: (o.samples || []).map(s => ({ ...s, emb: Array.from(s.emb), emb2: s.emb2 && Array.from(s.emb2) })) })) };
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
   const d = new Date();
@@ -415,7 +709,7 @@ $('#importFile').onchange = async e => {
     if (!Array.isArray(data.objects)) throw new Error('Not an Object Lens backup');
     for (const o of data.objects) {
       if (!o.id || !o.name) continue;
-      o.samples = (o.samples || []).map(s => ({ ...s, emb: Float32Array.from(s.emb) }));
+      o.samples = (o.samples || []).map(s => ({ ...s, emb: Float32Array.from(s.emb), emb2: s.emb2 ? Float32Array.from(s.emb2) : undefined }));
       o.chars = Array.isArray(o.chars) ? o.chars.map(String) : [];
       await dbPut(o);
     }
@@ -425,19 +719,19 @@ $('#importFile').onchange = async e => {
 };
 
 /* ---------- editor ---------- */
-let draft = null, isNew = false;
-function openEditor(o, preset = {}) {
+let draft = null, isNew = false, returnTo = 'lib';
+function openEditor(o, preset = {}, from = view === 'cam' ? 'cam' : 'lib') {
   closeSheet();
-  isNew = !o;
+  isNew = !o; returnTo = from;
   draft = o ? structuredClone(o) : { id: uid(), name: '', desc: '', chars: [], samples: [], link: '', created: Date.now(), ...preset };
   renderEditor(); go('edit');
   if (isNew && !draft.name) setTimeout(() => $('#fName').focus(), 50);
 }
-const sel = $('#fLink');
-sel.innerHTML += COCO.map(c => `<option value="${c}">${c}</option>`).join('');
+const linkSel = $('#fLink');
+linkSel.innerHTML += COCO.map(c => `<option value="${c}">${c}</option>`).join('');
 function renderEditor() {
   $('#editTitle').textContent = isNew ? 'New object' : draft.name || 'Object';
-  $('#fName').value = draft.name; $('#fDesc').value = draft.desc; sel.value = draft.link || '';
+  $('#fName').value = draft.name; $('#fDesc').value = draft.desc; linkSel.value = draft.link || '';
   $('#chars').innerHTML = draft.chars.map((c, i) => `
     <li><input type="text" value="${esc(c)}" data-i="${i}" aria-label="Characteristic ${i + 1}">
     <button data-del="${i}" aria-label="Remove">×</button></li>`).join('');
@@ -445,7 +739,7 @@ function renderEditor() {
     <div class="sample"><img src="${s.thumb}" alt="Teaching photo ${i + 1}"><button data-ds="${i}" aria-label="Remove photo">×</button></div>`).join('');
   $('#btnDelete').hidden = isNew;
 }
-const syncFields = () => { draft.name = $('#fName').value.trim(); draft.desc = $('#fDesc').value.trim(); draft.link = sel.value; };
+const syncFields = () => { draft.name = $('#fName').value.trim(); draft.desc = $('#fDesc').value.trim(); draft.link = linkSel.value; };
 $('#charForm').onsubmit = e => {
   e.preventDefault();
   const v = $('#fChar').value.trim(); if (!v) return;
@@ -464,12 +758,13 @@ async function save() {
   await dbPut(draft); await reload();
   toast('Saved'); isNew = false; return true;
 }
-$('#btnSave').onclick = async () => { if (await save()) go('lib'); };
+const leave = () => go(returnTo);
+$('#btnSave').onclick = async () => { if (await save()) leave(); };
 $('#editBack').onclick = async () => {
   syncFields();
   const empty = !draft.name && !draft.desc && !draft.chars.length && !draft.samples.length;
-  if (empty) return go('lib');
-  if (await save()) go('lib');
+  if (empty) return leave();
+  if (await save()) leave();
 };
 $('#btnDelete').onclick = () => openSheet(`<h3>Delete “${esc(draft.name)}”?</h3>
   <p>This removes its description, characteristics and teaching photos.</p>
@@ -482,7 +777,7 @@ $('#btnDelete').onclick = () => openSheet(`<h3>Delete “${esc(draft.name)}”?<
   try { await navigator.storage?.persist?.(); } catch {}   // ask the browser not to auto-clear saved objects
   startCamera();
   const start = async () => {
-    try { await loadModels(); $('#loader').hidden = true; loop(); } catch {}
+    try { await loadModels(); $('#loader').hidden = true; loop(); loadSegmenter(); } catch {}
   };
   $('#btnRetry').onclick = start;
   $('#btnSkip').onclick = () => { $('#loader').hidden = true; setStatus('AI not loaded — library only'); };
